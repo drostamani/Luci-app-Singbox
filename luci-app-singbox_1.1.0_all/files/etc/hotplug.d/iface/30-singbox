@@ -1,0 +1,22 @@
+#!/bin/sh
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	wan|wwan) ;;
+	*) exit 0 ;;
+esac
+
+[ "$(uci -q get singbox.main.enabled)" = "1" ] || exit 0
+
+# Debounce boot-time double restart when S99singbox just started (<15s ago) and WAN DNS didn't change
+if [ -f /var/run/singbox_start_ts ] && pgrep -f '/etc/singbox/config.json' >/dev/null 2>&1; then
+	_now="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
+	_st="$(cat /var/run/singbox_start_ts 2>/dev/null || echo 0)"
+	if [ $(( _now - _st )) -lt 15 ]; then
+		_cur_dns="$(awk '/^nameserver/{print $2; exit}' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null || true)"
+		_last_dns="$(cat /etc/singbox/last_dns 2>/dev/null || true)"
+		[ -n "$_cur_dns" ] && [ "$_cur_dns" = "$_last_dns" ] && exit 0
+	fi
+fi
+
+/etc/init.d/singbox enabled && /etc/init.d/singbox restart >/dev/null 2>&1
+exit 0

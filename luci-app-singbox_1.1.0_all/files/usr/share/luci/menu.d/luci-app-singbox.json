@@ -1,0 +1,63 @@
+{
+  "admin/services/singbox": {
+    "title": "Sing-box",
+    "order": 10,
+    "action": {
+      "type": "firstchild"
+    },
+    "depends": {
+      "acl": [ "luci-app-singbox" ],
+      "uci": {
+        "singbox": true
+      }
+    }
+  },
+  "admin/services/singbox/overview": {
+    "title": "Overview",
+    "order": 1,
+    "action": {
+      "type": "view",
+      "path": "singbox/overview"
+    }
+  },
+  "admin/services/singbox/nodes": {
+    "title": "Nodes",
+    "order": 2,
+    "action": {
+      "type": "view",
+      "path": "singbox/nodes"
+    }
+  },
+  "admin/services/singbox/profiles": {
+    "title": "Profiles",
+    "order": 3,
+    "action": {
+      "type": "view",
+      "path": "singbox/profiles"
+    }
+  },
+  "admin/services/singbox/tools": {
+    "title": "Tools",
+    "order": 4,
+    "action": {
+      "type": "view",
+      "path": "singbox/tools"
+    }
+  },
+  "admin/services/singbox/update": {
+    "title": "System",
+    "order": 5,
+    "action": {
+      "type": "view",
+      "path": "singbox/update"
+    }
+  },
+  "admin/services/singbox/logs": {
+    "title": "Activity",
+    "order": 6,
+    "action": {
+      "type": "view",
+      "path": "singbox/logs"
+    }
+  }
+}

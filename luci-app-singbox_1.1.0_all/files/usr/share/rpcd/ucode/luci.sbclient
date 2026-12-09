@@ -1,0 +1,187 @@
+#!/usr/bin/env ucode
+import * as rpc from 'singbox.rpc';
+
+return {
+	'luci.sbclient': {
+		status: {
+			call: function(req) {
+				return rpc.handle_rpc('status', req.args);
+			}
+		},
+		action: {
+			args: { action: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('action', req.args);
+			}
+		},
+		get_nodes: {
+			call: function(req) {
+				return rpc.handle_rpc('get_nodes', req.args);
+			}
+		},
+		update_sub: {
+			args: { url: 'string', profile_sec: 'string', update_route: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('update_sub', req.args);
+			}
+		},
+		update_all_subs: {
+			args: { update_route: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('update_all_subs', req.args);
+			}
+		},
+		test_latency: {
+			args: { tag: 'string', server: 'string', port: 0 },
+			call: function(req) {
+				return rpc.handle_rpc('test_latency', req.args);
+			}
+		},
+		get_logs: {
+			args: { lines: 0 },
+			call: function(req) {
+				return rpc.handle_rpc('get_logs', req.args);
+			}
+		},
+		select_node: {
+			args: { tag: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('select_node', req.args);
+			}
+		},
+		get_features: {
+			call: function(req) {
+				return rpc.handle_rpc('get_features', req.args);
+			}
+		},
+		toggle_feature: {
+			args: { feature: 'string', enable: true },
+			call: function(req) {
+				return rpc.handle_rpc('toggle_feature', req.args);
+			}
+		},
+		get_core_info: {
+			call: function(req) {
+				return rpc.handle_rpc('get_core_info', req.args);
+			}
+		},
+		check_core_update: {
+			call: function(req) {
+				return rpc.handle_rpc('check_core_update', req.args);
+			}
+		},
+		upgrade_core: {
+			args: { target_tag: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('upgrade_core', req.args);
+			}
+		},
+		get_upgrade_status: {
+			call: function(req) {
+				return rpc.handle_rpc('get_upgrade_status', req.args);
+			}
+		},
+		clear_cache: {
+			call: function(req) {
+				return rpc.handle_rpc('clear_cache', req.args);
+			}
+		},
+		test_nat: {
+			args: { server: 'string', route_type: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('test_nat', req.args);
+			}
+		},
+		test_dns: {
+			args: { domain: 'string', server_type: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('test_dns', req.args);
+			}
+		},
+		get_profiles: {
+			call: function(req) {
+				return rpc.handle_rpc('get_profiles', req.args);
+			}
+		},
+		get_profile_content: {
+			args: { profile_sec: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('get_profile_content', req.args);
+			}
+		},
+		save_profile_content: {
+			args: { profile_sec: 'string', content: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('save_profile_content', req.args);
+			}
+		},
+		activate_profile: {
+			args: { profile_sec: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('activate_profile', req.args);
+			}
+		},
+		get_connections: {
+			call: function(req) {
+				return rpc.handle_rpc('get_connections', req.args);
+			}
+		},
+		close_connection: {
+			args: { id: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('close_connection', req.args);
+			}
+		},
+		run_scheduled_updates: {
+			call: function(req) {
+				return rpc.handle_rpc('run_scheduled_updates', req.args);
+			}
+		},
+		run_speed_test: {
+			args: { route_type: 'string', streams: 0, target: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('run_speed_test', req.args);
+			}
+		},
+		save_profile: {
+			args: { name: 'string', url: 'string', id: 'string', update_route: 'string', auto_update: true, interval: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('save_profile', req.args);
+			}
+		},
+		delete_profile: {
+			args: { name: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('delete_profile', req.args);
+			}
+		},
+		save_core_settings: {
+			args: { mode: 'string', log_level: 'string', log_enabled: true, ipv6_proxy: true, disable_fakeip: true },
+			call: function(req) {
+				return rpc.handle_rpc('save_core_settings', req.args);
+			}
+		},
+		get_dns_settings: {
+			call: function(req) {
+				return rpc.handle_rpc('get_dns_settings', req.args);
+			}
+		},
+		save_dns_settings: {
+			args: { remote_dns: 'string', direct_dns: 'string', dns_strategy: 'string', dns_hijack: true },
+			call: function(req) {
+				return rpc.handle_rpc('save_dns_settings', req.args);
+			}
+		},
+		get_egress_info: {
+			call: function(req) {
+				return rpc.handle_rpc('get_egress_info', req.args);
+			}
+		},
+		toggle_log: {
+			args: { enabled: true },
+			call: function(req) {
+				return rpc.handle_rpc('toggle_log', req.args);
+			}
+		}
+	}
+};

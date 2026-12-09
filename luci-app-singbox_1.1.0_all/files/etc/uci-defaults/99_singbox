@@ -1,0 +1,84 @@
+#!/bin/sh
+uci -q get ucitrack.@singbox[0] >/dev/null || {
+	uci add ucitrack singbox >/dev/null
+	uci set ucitrack.@singbox[-1].init=singbox
+	uci commit ucitrack
+}
+
+# Provision FW4 singbox zone and transparent forwarding
+if ! uci -q get firewall.singbox >/dev/null; then
+	uci set firewall.singbox=zone
+	uci set firewall.singbox.name='singbox'
+	uci set firewall.singbox.input='ACCEPT'
+	uci set firewall.singbox.output='ACCEPT'
+	uci set firewall.singbox.forward='ACCEPT'
+	uci set firewall.singbox.masq='1'
+	uci set firewall.singbox.mtu_fix='1'
+	uci add_list firewall.singbox.device='tun0'
+fi
+uci set firewall.singbox.mtu_fix='1' 2>/dev/null || true
+uci set firewall.@zone[0].mtu_fix='1' 2>/dev/null || true
+uci -q get firewall.singbox_fwd_lan >/dev/null || {
+	uci set firewall.singbox_fwd_lan=forwarding
+	uci set firewall.singbox_fwd_lan.src='lan'
+	uci set firewall.singbox_fwd_lan.dest='singbox'
+}
+uci -q get firewall.singbox_fwd_lan_in >/dev/null || {
+	uci set firewall.singbox_fwd_lan_in=forwarding
+	uci set firewall.singbox_fwd_lan_in.src='singbox'
+	uci set firewall.singbox_fwd_lan_in.dest='lan'
+}
+uci -q get firewall.singbox_fwd_wan >/dev/null || {
+	uci set firewall.singbox_fwd_wan=forwarding
+	uci set firewall.singbox_fwd_wan.src='wan'
+	uci set firewall.singbox_fwd_wan.dest='singbox'
+}
+uci -q get firewall.singbox_fwd_wan_in >/dev/null || {
+	uci set firewall.singbox_fwd_wan_in=forwarding
+	uci set firewall.singbox_fwd_wan_in.src='singbox'
+	uci set firewall.singbox_fwd_wan_in.dest='wan'
+}
+uci -q get firewall.wan_fwd_wan >/dev/null || {
+	uci set firewall.wan_fwd_wan=forwarding
+	uci set firewall.wan_fwd_wan.src='wan'
+	uci set firewall.wan_fwd_wan.dest='wan'
+}
+uci set firewall.@zone[1].forward='ACCEPT' 2>/dev/null || true
+uci commit firewall
+
+if [ -d /usr/share/nftables.d ]; then
+	mkdir -p /usr/share/nftables.d/chain-pre/input
+	echo 'meta mark 0x2024 accept comment "!singbox: Bypass syn_flood for TPROXY packets"' > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+fi
+
+# Adaptive sysctl profile: prevent socket-buffer OOM on <=512MB boards while keeping 32MB BDP buffers on >512MB routers
+MEM_KB="$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+if [ "${MEM_KB:-0}" -gt 0 ] && [ "${MEM_KB:-0}" -le 524288 ]; then
+	cat << 'EOF' > /etc/sysctl.d/99-singbox.conf
+# Sing-box Low-RAM Safe Tuning (<=512MB RAM: BBR + FQ + 16MB max / 256KB default buffers)
+net.core.rmem_max=16777216
+net.core.wmem_max=16777216
+net.core.rmem_default=262144
+net.core.wmem_default=262144
+net.core.netdev_max_backlog=8192
+net.ipv4.udp_rmem_min=8192
+net.ipv4.udp_wmem_min=8192
+net.ipv4.tcp_rmem=4096 131072 16777216
+net.ipv4.tcp_wmem=4096 131072 16777216
+net.ipv4.tcp_mtu_probing=1
+net.ipv4.tcp_slow_start_after_idle=0
+net.ipv4.tcp_notsent_lowat=16384
+net.netfilter.nf_conntrack_max=32768
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+fi
+
+modprobe tcp_bbr 2>/dev/null || true
+modprobe sch_fq 2>/dev/null || true
+rm -f /cache.db 2>/dev/null || true
+[ -f /etc/sysctl.d/99-singbox.conf ] && sysctl -p /etc/sysctl.d/99-singbox.conf >/dev/null 2>&1 || true
+/etc/init.d/singbox enable 2>/dev/null || true
+/usr/bin/singbox-ctl sync-cron >/dev/null 2>&1 || true
+/etc/init.d/rpcd reload 2>/dev/null
+exit 0

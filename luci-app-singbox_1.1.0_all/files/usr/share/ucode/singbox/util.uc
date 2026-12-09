@@ -1,0 +1,99 @@
+import * as fs from 'fs';
+
+export function file_exists(file_path) {
+	let fp = fs.open(file_path, 'r');
+	if (!fp) return false;
+	fp.close();
+	return true;
+};
+
+export function read_file(file_path) {
+	let fp = fs.open(file_path, 'r');
+	if (!fp) return null;
+	let content = fp.read('all');
+	fp.close();
+	return content;
+};
+
+export function write_file(file_path, content) {
+	let fp = fs.open(file_path, 'w');
+	if (!fp) return false;
+	fp.write(content);
+	fp.close();
+	return true;
+};
+
+export function read_json(file_path) {
+	let raw = read_file(file_path);
+	if (!raw) return null;
+	try {
+		return json(raw);
+	} catch (e) {
+		return null;
+	}
+};
+
+export function write_json(file_path, data) {
+	let str = sprintf('%J', data);
+	return write_file(file_path, str);
+};
+
+export function exec_cmd(cmd) {
+	let p = fs.popen(cmd + ' 2>&1', 'r');
+	if (!p) return '';
+	let out = p.read('all') || '';
+	p.close();
+	return out;
+};
+
+export function starts_with(str, prefix) {
+	if (!str || !prefix) return false;
+	return index(str, prefix) === 0;
+};
+
+export function ends_with(str, suffix) {
+	if (!str || !suffix) return false;
+	let slen = length(suffix);
+	let tlen = length(str);
+	if (slen > tlen) return false;
+	return substr(str, tlen - slen) === suffix;
+};
+
+export function url_decode(s) {
+	if (!s) return '';
+	let res = replace(s, '+', ' ');
+	res = replace(res, /%([0-9a-fA-F]{2})/g, (match, hex_str) => {
+		return chr(hexdec(hex_str));
+	});
+	return res;
+};
+
+export function b64_safe_decode(s) {
+	if (!s) return '';
+	let clean = trim(s);
+	clean = replace(clean, /-/g, '+');
+	clean = replace(clean, /_/g, '/');
+	let pad = length(clean) % 4;
+	if (pad === 2) clean += '==';
+	else if (pad === 3) clean += '=';
+	try {
+		return b64dec(clean);
+	} catch (e) {
+		return '';
+	}
+};
+
+export function parse_query(qs) {
+	let res = {};
+	if (!qs) return res;
+	let pairs = split(qs, '&');
+	for (let p in pairs) {
+		let kv = split(p, '=');
+		if (length(kv) >= 2) {
+			let k = url_decode(kv[0]);
+			let v = url_decode(kv[1]);
+			res[k] = v;
+		}
+	}
+	return res;
+};

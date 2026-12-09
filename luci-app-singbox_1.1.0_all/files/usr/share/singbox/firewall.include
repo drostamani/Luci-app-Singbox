@@ -1,0 +1,236 @@
+#!/bin/sh
+ACTION=$1
+MODE=${2:-tproxy}
+PORT=${3:-1536}
+IPV6_PROXY=${4:-$(uci -q get singbox.main.ipv6_proxy 2>/dev/null || echo 0)}
+DNS_PORT=6450
+FWMARK=8228
+OUT_FWMARK=8229
+TABLE=100
+DIRECT_UID_PREF=500
+NOBODY_UID=$(id -u nobody 2>/dev/null || echo 65534)
+DNSMASQ_UID=$(id -u dnsmasq 2>/dev/null || echo '')
+
+provision_fw4_zone() {
+	local changed=0
+	if ! uci -q get firewall.singbox >/dev/null; then
+		uci set firewall.singbox=zone
+		uci set firewall.singbox.name='singbox'
+		uci set firewall.singbox.input='ACCEPT'
+		uci set firewall.singbox.output='ACCEPT'
+		uci set firewall.singbox.forward='ACCEPT'
+		uci set firewall.singbox.masq='1'
+		uci set firewall.singbox.mtu_fix='1'
+		uci add_list firewall.singbox.device='tun0'
+		changed=1
+	fi
+	if [ "$(uci -q get firewall.singbox.mtu_fix)" != "1" ]; then
+		uci set firewall.singbox.mtu_fix='1'
+		changed=1
+	fi
+	if [ "$(uci -q get firewall.@zone[0].mtu_fix)" != "1" ]; then
+		uci set firewall.@zone[0].mtu_fix='1' 2>/dev/null || true
+		changed=1
+	fi
+	if ! uci -q get firewall.singbox_fwd_lan >/dev/null; then
+		uci set firewall.singbox_fwd_lan=forwarding
+		uci set firewall.singbox_fwd_lan.src='lan'
+		uci set firewall.singbox_fwd_lan.dest='singbox'
+		changed=1
+	fi
+	if ! uci -q get firewall.singbox_fwd_lan_in >/dev/null; then
+		uci set firewall.singbox_fwd_lan_in=forwarding
+		uci set firewall.singbox_fwd_lan_in.src='singbox'
+		uci set firewall.singbox_fwd_lan_in.dest='lan'
+		changed=1
+	fi
+	if ! uci -q get firewall.singbox_fwd_wan >/dev/null; then
+		uci set firewall.singbox_fwd_wan=forwarding
+		uci set firewall.singbox_fwd_wan.src='wan'
+		uci set firewall.singbox_fwd_wan.dest='singbox'
+		changed=1
+	fi
+	if ! uci -q get firewall.singbox_fwd_wan_in >/dev/null; then
+		uci set firewall.singbox_fwd_wan_in=forwarding
+		uci set firewall.singbox_fwd_wan_in.src='singbox'
+		uci set firewall.singbox_fwd_wan_in.dest='wan'
+		changed=1
+	fi
+
+	# Only enable WAN bypass-gateway forwarding when WAN is on a private RFC1918 subnet
+	WAN_DEV=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
+	WAN_IP=$(ip -4 addr show "$WAN_DEV" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
+	IS_PRIV_WAN=0
+	case "$WAN_IP" in
+		10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) IS_PRIV_WAN=1 ;;
+	esac
+	if [ "$IS_PRIV_WAN" -eq 1 ]; then
+		if ! uci -q get firewall.wan_fwd_wan >/dev/null; then
+			uci set firewall.wan_fwd_wan=forwarding
+			uci set firewall.wan_fwd_wan.src='wan'
+			uci set firewall.wan_fwd_wan.dest='wan'
+			changed=1
+		fi
+		if [ "$(uci -q get firewall.@zone[1].forward)" != "ACCEPT" ]; then
+			uci set firewall.@zone[1].forward='ACCEPT' 2>/dev/null || true
+			changed=1
+		fi
+	fi
+	if [ "$MODE" = "tproxy" ] && [ -d /usr/share/nftables.d ]; then
+		mkdir -p /usr/share/nftables.d/chain-pre/input
+		if [ ! -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ]; then
+			echo 'meta mark 0x2024 accept comment "!singbox: Bypass syn_flood for TPROXY packets"' > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+			changed=1
+		elif ! nft list chain inet fw4 input 2>/dev/null | grep -q '0x0*2024'; then
+			changed=1
+		fi
+	elif [ "$MODE" != "tproxy" ] && [ -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ]; then
+		rm -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+		changed=1
+	fi
+
+	if [ "$changed" -eq 1 ]; then
+		uci commit firewall
+		fw4 reload 2>/dev/null || /etc/init.d/firewall reload 2>/dev/null || true
+	fi
+}
+
+setup_direct_uid_rules() {
+	ip rule del pref $DIRECT_UID_PREF 2>/dev/null || true
+	ip rule add pref $DIRECT_UID_PREF uidrange "${NOBODY_UID}-${NOBODY_UID}" lookup main 2>/dev/null || true
+	ip -6 rule del pref $DIRECT_UID_PREF 2>/dev/null || true
+	if [ "$IPV6_PROXY" = "1" ]; then
+		ip -6 rule add pref $DIRECT_UID_PREF uidrange "${NOBODY_UID}-${NOBODY_UID}" lookup main 2>/dev/null || true
+	fi
+}
+
+enable_output_hook() {
+	[ "$MODE" = "tproxy" ] || return 0
+	nft 'list table inet singbox' >/dev/null 2>&1 || return 0
+	nft 'delete chain inet singbox output' 2>/dev/null || true
+
+	local dnsmasq_rule=""
+	[ -n "$DNSMASQ_UID" ] && dnsmasq_rule="meta skuid $DNSMASQ_UID return"
+
+	local v6_cidr_rule="ip6 daddr { ::1/128, fd00::/8, fe80::/10, ff00::/8 } return"
+	local v6_mark_rule="meta nfproto ipv6 meta l4proto { tcp, udp } meta mark set $OUT_FWMARK"
+	if [ "$IPV6_PROXY" != "1" ]; then
+		v6_cidr_rule="meta nfproto ipv6 return"
+		v6_mark_rule=""
+	fi
+
+	nft -f - <<EOF
+table inet singbox {
+	chain output {
+		type route hook output priority mangle; policy accept;
+		ct direction reply return
+		meta mark $FWMARK return
+		meta skuid $NOBODY_UID return
+		$dnsmasq_rule
+		fib daddr type { local, multicast, broadcast } return
+		ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
+		$v6_cidr_rule
+		udp dport { 67, 68, 123, 546, 547 } return
+		meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set $OUT_FWMARK
+		$v6_mark_rule
+	}
+}
+EOF
+}
+
+start_nft() {
+	provision_fw4_zone
+	setup_direct_uid_rules
+	nft 'add table inet singbox' 2>/dev/null
+	nft 'flush table inet singbox' 2>/dev/null
+	nft -f - <<EOF
+table inet singbox {
+	chain forward {
+		type filter hook forward priority filter - 1; policy accept;
+		iifname "tun0" accept
+		oifname "tun0" accept
+	}
+	chain input {
+		type filter hook input priority filter - 1; policy accept;
+		iifname "tun0" accept
+		meta l4proto { tcp, udp } th dport { 53, $DNS_PORT, 2080 } accept
+	}
+}
+EOF
+
+	if [ "$MODE" = "tproxy" ]; then
+		local v6_pre_cidr="ip6 daddr { ::1/128, fc00::/7, fe80::/10, ff00::/8 } return"
+		local v6_pre_tproxy=""
+		if [ "$IPV6_PROXY" = "1" ]; then
+			v6_pre_cidr="ip6 daddr { ::1/128, fd00::/8, fe80::/10, ff00::/8 } return"
+			v6_pre_tproxy="meta nfproto ipv6 meta l4proto { tcp, udp } tproxy ip6 to :$PORT meta mark set $FWMARK accept"
+		fi
+		nft -f - <<EOF
+table inet singbox {
+	chain prerouting {
+		type filter hook prerouting priority mangle; policy accept;
+		iif "lo" meta mark != $OUT_FWMARK return
+		fib daddr type { local, multicast, broadcast } return
+		ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
+		$v6_pre_cidr
+		meta mark $FWMARK return
+		meta nfproto ipv4 meta l4proto { tcp, udp } tproxy ip to :$PORT meta mark set $FWMARK accept
+		$v6_pre_tproxy
+	}
+}
+EOF
+		ip rule del fwmark $FWMARK table $TABLE 2>/dev/null
+		ip rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+		ip rule add pref 8000 fwmark $FWMARK table $TABLE
+		ip rule add pref 8001 fwmark $OUT_FWMARK table $TABLE
+		ip route flush table $TABLE
+		ip route add local 0.0.0.0/0 dev lo table $TABLE
+		ip -6 rule del fwmark $FWMARK table $TABLE 2>/dev/null
+		ip -6 rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+		ip -6 route flush table $TABLE 2>/dev/null
+		if [ "$IPV6_PROXY" = "1" ]; then
+			ip -6 rule add pref 8000 fwmark $FWMARK table $TABLE
+			ip -6 rule add pref 8001 fwmark $OUT_FWMARK table $TABLE
+			ip -6 route add local ::/0 dev lo table $TABLE
+		fi
+	fi
+}
+
+stop_nft() {
+	nft 'delete table inet singbox' 2>/dev/null
+	ip rule del pref $DIRECT_UID_PREF 2>/dev/null
+	ip rule del fwmark $FWMARK table $TABLE 2>/dev/null
+	ip rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+	ip route flush table $TABLE 2>/dev/null
+	ip -6 rule del pref $DIRECT_UID_PREF 2>/dev/null
+	ip -6 rule del fwmark $FWMARK table $TABLE 2>/dev/null
+	ip -6 rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+	ip -6 route flush table $TABLE 2>/dev/null
+}
+
+case "$ACTION" in
+	start-base)
+		stop_nft
+		start_nft
+		;;
+	output-start)
+		enable_output_hook
+		;;
+	start)
+		stop_nft
+		start_nft
+		if [ "$MODE" = "tproxy" ] && netstat -tlpn 2>/dev/null | grep -qE "[:.]${PORT}[[:space:]]"; then
+			enable_output_hook
+		fi
+		;;
+	stop)
+		stop_nft
+		;;
+	cleanup)
+		stop_nft
+		if [ -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ]; then
+			rm -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+			fw4 reload 2>/dev/null || /etc/init.d/firewall reload 2>/dev/null || true
+		fi
+		;;
+esac

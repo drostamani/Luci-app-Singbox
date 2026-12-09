@@ -1,0 +1,53 @@
+#!/usr/bin/env ucode
+import * as core from 'singbox.core';
+
+let cmd = length(ARGV) > 0 ? ARGV[0] : 'status';
+
+if (cmd === 'start' || cmd === 'stop' || cmd === 'restart' || cmd === 'reload') {
+	let res = core.service_action(cmd);
+	print(sprintf('Service %s: %s\n', cmd, res.success ? 'OK' : 'FAIL'));
+} else if (cmd === 'status') {
+	let st = core.get_service_status();
+	print(sprintf('Sing-box Running: %s (PID: %s, RAM: %d KB)\n', st.running ? 'YES' : 'NO', st.pid, st.memory));
+} else if (cmd === 'info') {
+	let inf = core.get_core_info();
+	print(sprintf('Core: %s\nArch: %s\nOS: %s\nApp Version: %s\n', inf.core_version, inf.arch, inf.os_release, inf.app_version));
+} else if (cmd === 'gen') {
+	let res = core.generate_active_config();
+	print(sprintf('Configuration generated%s at %s\n', res.full_profile ? ' from pure profile' : '', res.path));
+} else if (cmd === 'node-set') {
+	let tag = length(ARGV) > 1 ? ARGV[1] : '';
+	if (!tag) {
+		print('Usage: singbox-ctl node-set <node_tag>\n');
+	} else {
+		let res = core.select_node(tag);
+		print(sprintf('Active node set to: %s\n', res.current_node));
+	}
+} else if (cmd === 'sub-update') {
+	let url = length(ARGV) > 1 ? ARGV[1] : '';
+	if (!url) {
+		print('Usage: singbox-ctl sub-update <URL>\n');
+	} else {
+		let res = core.update_subscription(url);
+		if (res.success) {
+			print(sprintf('Subscription updated successfully! Total nodes: %d\n', res.count));
+		} else {
+			print(sprintf('Subscription update failed: %s\n', res.error));
+		}
+	}
+} else if (cmd === 'sub-update-all') {
+	let res = core.update_all_profiles();
+	if (res.success) {
+		print(sprintf('Updated %d/%d profiles! Active nodes: %d\n', res.updated || 1, res.total_profiles || 1, res.count || 0));
+	} else {
+		print(sprintf('Batch update failed: %s\n', res.error));
+	}
+} else if (cmd === 'sub-update-scheduled') {
+	let res = core.run_scheduled_updates();
+	print(sprintf('Scheduled check: %d due, %d updated\n', res.due || 0, res.updated || 0));
+} else if (cmd === 'sync-cron') {
+	let res = core.sync_auto_update_cron();
+	print(sprintf('Cron sync: %s\n', res.cron_active ? 'ENABLED' : 'IDLE'));
+} else {
+	print('Usage: singbox-ctl {start|stop|restart|reload|status|info|gen|node-set <tag>|sub-update <url>|sub-update-all|sub-update-scheduled|sync-cron}\n');
+}

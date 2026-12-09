@@ -1,0 +1,468 @@
+'use strict';
+'require view';
+'require ui';
+'require poll';
+'require singbox.common as sb';
+
+return view.extend({
+	load: function() {
+		return Promise.all([
+			sb.getStatus(),
+			sb.getNodes(),
+			sb.getFeatures(),
+			sb.getProfiles()
+		]);
+	},
+
+	render: function(data) {
+		const status = data[0] || {};
+		const nodes = data[1] || [];
+		const features = data[2] || { bypass_iran: true, block_ads: true, current_node: 'auto' };
+		const profiles = data[3] || [];
+
+		let currentRunning = status.running === true;
+
+		// 1. Hero Power Button (Touch-Friendly for Mobile)
+		const powerDot = E('span', { class: currentRunning ? 'sb-pulse-dot sb-pulse-green' : 'sb-pulse-dot sb-pulse-red' });
+		const powerLabel = E('span', {}, currentRunning ? _('Stop Sing-box (Connected)') : _('Start Sing-box (Tap to Connect)'));
+
+		const powerBtn = E('button', {
+			class: currentRunning ? 'sb-power-btn sb-power-stop' : 'sb-power-btn sb-power-start',
+			click: function() {
+				const nextAct = currentRunning ? 'stop' : 'start';
+				ui.showModal(_('Applying...'), [E('p', { class: 'spinning' }, _('Please wait...'))]);
+				sb.callAction(nextAct).then(function() {
+					window.setTimeout(function() {
+						refreshDashboard().then(ui.hideModal);
+					}, 1200);
+				}).catch(function(e) {
+					ui.addNotification(null, E('p', {}, e.message || e));
+					ui.hideModal();
+				});
+			}
+		}, [
+			powerDot,
+			powerLabel
+		]);
+
+		const restartBtn = E('button', {
+			class: 'sb-restart-btn',
+			click: function() {
+				ui.showModal(_('Restarting...'), [E('p', { class: 'spinning' }, _('Restarting service...'))]);
+				sb.callAction('restart').then(function() {
+					window.setTimeout(function() {
+						refreshDashboard().then(ui.hideModal);
+					}, 1400);
+				}).catch(function(e) {
+					ui.addNotification(null, E('p', {}, e.message || e));
+					ui.hideModal();
+				});
+			}
+		}, [
+			E('span', { style: 'margin-right: 6px;' }, '🔄'),
+			_('Restart')
+		]);
+
+		const clearCacheBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn',
+			style: 'min-height: 48px; border-radius: 30px; padding: 10px 18px;',
+			click: function() {
+				clearCacheBtn.disabled = true;
+				clearCacheBtn.textContent = '🧹 ' + _('Cleaning...');
+				sb.clearCache().then(function(res) {
+					clearCacheBtn.disabled = false;
+					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Cache');
+					if (res && res.success) {
+						ui.addNotification(null, E('p', {}, '✓ ' + _('DNS, sockets & conntrack cache flushed cleanly.')), 'info');
+						refreshDashboard();
+					} else {
+						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to clear cache.')));
+					}
+				}).catch(function(e) {
+					clearCacheBtn.disabled = false;
+					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Cache');
+					ui.addNotification(null, E('p', {}, e.message || e));
+				});
+			}
+		}, [
+			E('span', { style: 'margin-right: 6px;' }, '🧹'),
+			_('Clear Cache')
+		]);
+
+		function formatNodeLabel(st, ft) {
+			const raw = (st && st.active_node) ? st.active_node : ((ft && ft.current_node) ? ft.current_node : 'auto');
+			const res = (st && st.resolved_node) ? st.resolved_node : '';
+			return (res && res !== raw) ? (raw + ' → ' + res) : raw;
+		}
+
+		function formatUptime(secs) {
+			const s = Math.max(0, Number(secs) || 0);
+			if (s === 0) return '-';
+			const h = Math.floor(s / 3600);
+			const m = Math.floor((s % 3600) / 60);
+			const rem = Math.floor(s % 60);
+			if (h > 0) return h + 'h ' + m + 'm';
+			if (m > 0) return m + 'm ' + rem + 's';
+			return rem + 's';
+		}
+
+		function formatMem(kb) {
+			const k = Number(kb) || 0;
+			if (k <= 0) return '-';
+			return (k >= 1024) ? ((k / 1024).toFixed(1) + ' MB') : (k + ' KB');
+		}
+
+		const statCoreState = E('span', { class: 'sb-stat-value', style: currentRunning ? 'color: #10b981;' : 'color: #ef4444;' }, currentRunning ? (_('Active') + (status.uptime ? (' · ' + formatUptime(status.uptime)) : '')) : _('Stopped'));
+		const statActiveNode = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, formatNodeLabel(status, features));
+		const statDlSpeed = E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, currentRunning ? ('0 B/s (' + sb.formatBytes((status.traffic && status.traffic.down) || 0) + ')') : '-');
+		const statUlSpeed = E('span', { class: 'sb-stat-value', style: 'color: #38bdf8;' }, currentRunning ? ('0 B/s (' + sb.formatBytes((status.traffic && status.traffic.up) || 0) + ')') : '-');
+		const statConns = E('span', { class: 'sb-stat-value' }, currentRunning ? String(status.connections_count || 0) : '-');
+		const statMemory = E('span', { class: 'sb-stat-value' }, formatMem(status.memory));
+		const statNodesCount = E('span', { class: 'sb-stat-value' }, String(nodes.length));
+
+		// 2. Live Telemetry Stats Grid
+		const statsGrid = E('div', { class: 'sb-stats-grid' }, [
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Core State')),
+				statCoreState
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Active Node')),
+				statActiveNode
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('↓ Download')),
+				statDlSpeed
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('↑ Upload')),
+				statUlSpeed
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Connections')),
+				statConns
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Memory RSS')),
+				statMemory
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Nodes Count')),
+				statNodesCount
+			])
+		]);
+
+		let prevDown = (status.traffic && status.traffic.down) || 0;
+		let prevUp = (status.traffic && status.traffic.up) || 0;
+		let prevTs = Date.now();
+
+		const curModeText = String(features.mode || status.mode || 'tproxy').toUpperCase();
+		const curV6On = (features.ipv6_proxy === true || status.ipv6_proxy === true);
+		const curRealIp = (features.disable_fakeip !== false && status.disable_fakeip !== false);
+		const modeBadgePill = E('span', { class: 'sb-badge-inline', style: 'color: #3b82f6;' }, '⚡ ' + curModeText);
+		const v6BadgePill = E('span', {
+			class: 'sb-badge-inline',
+			style: curV6On ? 'color: #10b981; border-color: rgba(16, 185, 129, 0.35);' : ''
+		}, curV6On ? '🌍 IPv6 Dual-Stack' : 'IPv4 Only');
+		const dnsModePill = E('span', {
+			class: 'sb-badge-inline',
+			style: curRealIp ? 'color: #10b981; border-color: rgba(16, 185, 129, 0.35);' : 'color: #f59e0b; border-color: rgba(245, 158, 11, 0.35);'
+		}, curRealIp ? '🎯 Real-IP' : '🧪 FakeIP');
+
+		function makeQuickChip(featKey, initialOn, icon, label) {
+			let isOn = !!initialOn;
+			const chip = E('button', {
+				type: 'button',
+				class: 'sb-chip-toggle' + (isOn ? ' sb-active' : ''),
+				click: function() {
+					const nextVal = !isOn;
+					ui.showModal(_('Applying Setting...'), [E('p', { class: 'spinning' }, _('Updating routing rule & reloading Sing-box...'))]);
+					sb.toggleFeature(featKey, nextVal).then(function(res) {
+						ui.hideModal();
+						if (res && res.success) {
+							isOn = nextVal;
+							chip.className = 'sb-chip-toggle' + (isOn ? ' sb-active' : '');
+							ui.addNotification(null, E('p', {}, '✓ ' + label + ': ' + (isOn ? _('Enabled') : _('Disabled'))), 'info');
+							refreshDashboard();
+						} else {
+							ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to toggle option')));
+						}
+					}).catch(function(e) {
+						ui.hideModal();
+						ui.addNotification(null, E('p', {}, e.message || e));
+					});
+				}
+			}, [
+				E('span', {}, icon),
+				E('span', {}, label)
+			]);
+			chip.syncState = function(nextOn) {
+				isOn = !!nextOn;
+				chip.className = 'sb-chip-toggle' + (isOn ? ' sb-active' : '');
+			};
+			return chip;
+		}
+
+		const chipBypassIran = makeQuickChip('bypass_iran', features.bypass_iran !== false, '🇮🇷', _('Bypass Iran'));
+		const chipBlockAds = makeQuickChip('block_ads', features.block_ads !== false, '🛡️', _('Block Ads'));
+		const chipIpv6 = makeQuickChip('ipv6_proxy', features.ipv6_proxy === true, '🌍', _('IPv6 Proxy'));
+		const chipRealIp = makeQuickChip('disable_fakeip', features.disable_fakeip !== false, '🎯', _('Real-IP DNS'));
+
+		// Hero Card Assembly
+		const heroCard = E('div', { class: 'sb-hero-card ' + (currentRunning ? 'sb-hero-running' : 'sb-hero-stopped') }, [
+			E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;' }, [
+				E('div', {}, [
+					E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 8px;' }, [
+						E('h3', { style: 'margin: 0; font-size: 18px; font-weight: 700;' }, _('Sing-box Router Proxy')),
+						modeBadgePill,
+						v6BadgePill,
+						dnsModePill
+					]),
+					E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' }, _('Transparent proxy & smart routing for OpenWrt 25.12+'))
+				]),
+				E('div', { class: 'sb-hero-buttons', style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center;' }, [
+					powerBtn,
+					restartBtn,
+					clearCacheBtn
+				])
+			]),
+			statsGrid,
+			E('div', { class: 'sb-toggles-container' }, [
+				chipBypassIran,
+				chipBlockAds,
+				chipIpv6,
+				chipRealIp
+			])
+		]);
+
+		function applyRunningVisual(running) {
+			currentRunning = running;
+			heroCard.className = 'sb-hero-card ' + (running ? 'sb-hero-running' : 'sb-hero-stopped');
+			powerBtn.className = running ? 'sb-power-btn sb-power-stop' : 'sb-power-btn sb-power-start';
+			powerDot.className = running ? 'sb-pulse-dot sb-pulse-green' : 'sb-pulse-dot sb-pulse-red';
+			powerLabel.textContent = running ? _('Stop Sing-box (Connected)') : _('Start Sing-box (Tap to Connect)');
+			statCoreState.style.color = running ? '#10b981' : '#ef4444';
+		}
+
+		poll.add(function() {
+			return sb.getStatus().then(function(st) {
+				if (!st) return;
+				const now = Date.now();
+				const dt = Math.max(0.5, (now - prevTs) / 1000.0);
+				const running = st.running === true;
+				const curDown = (st.traffic && st.traffic.down) || 0;
+				const curUp = (st.traffic && st.traffic.up) || 0;
+				const dDown = (curDown >= prevDown) ? (curDown - prevDown) : curDown;
+				const dUp = (curUp >= prevUp) ? (curUp - prevUp) : curUp;
+				prevDown = curDown;
+				prevUp = curUp;
+				prevTs = now;
+
+				applyRunningVisual(running);
+				statCoreState.textContent = running ? (_('Active') + (st.uptime ? (' · ' + formatUptime(st.uptime)) : '')) : _('Stopped');
+				if (st.active_node) {
+					const disp = formatNodeLabel(st, features);
+					statActiveNode.textContent = disp;
+					const badge = document.getElementById('sb-active-node-badge');
+					if (badge) badge.textContent = disp;
+				}
+				if (st.mode) {
+					modeBadgePill.textContent = '⚡ ' + String(st.mode).toUpperCase();
+				}
+				statDlSpeed.textContent = running ? (sb.formatSpeed(dDown / dt) + ' (' + sb.formatBytes(curDown) + ')') : '-';
+				statUlSpeed.textContent = running ? (sb.formatSpeed(dUp / dt) + ' (' + sb.formatBytes(curUp) + ')') : '-';
+				statConns.textContent = running ? String(st.connections_count || 0) : '-';
+				statMemory.textContent = formatMem(st.memory);
+			}).catch(function() {});
+		}, 2);
+
+		// 4. Switch Node Action Logic
+		let isSwitching = false;
+		const switchStatusSpan = E('span', {
+			id: 'sb-switch-status',
+			style: 'font-size: 14px; font-weight: 600; color: #10b981; display: inline-flex; align-items: center; gap: 6px;'
+		});
+
+		function doSwitch(selectedTag) {
+			if (!selectedTag || isSwitching) return;
+			isSwitching = true;
+			switchStatusSpan.style.color = '#3b82f6';
+			switchStatusSpan.innerHTML = '<span class="spinning"></span> ' + _('Switching to: ') + selectedTag + '...';
+
+			sb.selectNode(selectedTag).then(function(res) {
+				isSwitching = false;
+				const activeTag = (res && res.current_node) ? res.current_node : selectedTag;
+				const nodeBadge = document.getElementById('sb-active-node-badge');
+				if (nodeBadge) {
+					nodeBadge.textContent = activeTag;
+				}
+				if (statActiveNode) {
+					statActiveNode.textContent = activeTag;
+				}
+				switchStatusSpan.style.color = '#10b981';
+				switchStatusSpan.innerHTML = '✓ ' + _('Active: ') + '<strong>' + activeTag + '</strong>';
+				ui.addNotification(null, E('p', {}, '✓ ' + _('Active node changed to: ') + activeTag), 'info');
+			}).catch(function(e) {
+				isSwitching = false;
+				switchStatusSpan.style.color = '#ef4444';
+				switchStatusSpan.innerHTML = '✗ ' + (e.message || e);
+				ui.addNotification(null, E('p', {}, e.message || e));
+			});
+		}
+
+		// Active Profile Selector (Right beside Active Outbound Node Selector)
+		const profileSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'min-width: 210px; font-size: 14px; padding: 10px 14px; border-radius: 8px;',
+			change: function(ev) {
+				const chosenId = ev.target.value;
+				if (!chosenId) return;
+				ui.showModal(_('Switching Profile...'), [E('p', { class: 'spinning' }, _('Activating selected profile, resetting DNS & restarting tunnel...'))]);
+				sb.activateProfile(chosenId).then(function(res) {
+					if (res && res.success) {
+						ui.addNotification(null, E('p', {}, '✓ ' + _('Profile switched to: ') + (res.name || chosenId) + ' (' + (res.count || 0) + ' ' + _('nodes') + ')'), 'info');
+						refreshDashboard().then(ui.hideModal);
+					} else {
+						ui.hideModal();
+						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to switch profile.')));
+					}
+				}).catch(function(err) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', {}, err.message || err));
+				});
+			}
+		});
+
+		// Active Outbound Node Selector (Instant Switch on Select)
+		const nodeSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'min-width: 240px; font-size: 14px; padding: 10px 14px; border-radius: 8px;',
+			change: function(ev) {
+				doSwitch(ev.target.value);
+			}
+		});
+
+		const activeNodeBadge = E('strong', {
+			id: 'sb-active-node-badge',
+			style: 'color: #3b82f6; font-size: 15px;'
+		}, features.current_node || 'auto');
+
+		function renderSelectors(curProfiles, curNodes, curFeat, curSt) {
+			profileSelect.innerHTML = '';
+			if (!curProfiles || curProfiles.length === 0) {
+				profileSelect.appendChild(E('option', { value: '', disabled: true, selected: true }, '-- ' + _('No Profiles Added') + ' --'));
+			} else {
+				curProfiles.forEach(function(p) {
+					if (!p || !p.id) return;
+					const label = '📁 ' + (p.name || p.id) + ' (' + (p.node_count || 0) + ')';
+					const opt = E('option', { value: p.id }, label);
+					if (p.active) opt.selected = true;
+					profileSelect.appendChild(opt);
+				});
+			}
+
+			const rawCurNode = (curFeat && curFeat.current_node) ? curFeat.current_node : 'auto';
+			const nodeList = curNodes || [];
+			const nodeExists = nodeList.some(function(n) { return n && n.tag === rawCurNode; });
+			const curNode = (rawCurNode === 'auto' || rawCurNode === 'direct' || nodeExists)
+				? rawCurNode
+				: ((curSt && curSt.active_node) ? curSt.active_node : 'auto');
+			const isAutoSelected = (curNode === 'auto' || curNode.toLowerCase().indexOf('auto') >= 0);
+
+			nodeSelect.innerHTML = '';
+			nodeSelect.appendChild(E('option', { value: 'auto', selected: isAutoSelected }, '⚡ ' + _('Auto (URL Test Best Latency)')));
+			nodeSelect.appendChild(E('option', { value: 'direct', selected: (curNode === 'direct') }, '➡️ ' + _('Direct (Bypass Proxy)')));
+			nodeList.forEach(function(n) {
+				if (n && n.tag) {
+					const opt = E('option', { value: n.tag }, n.tag + ' (' + (n.type || '').toUpperCase() + ')');
+					if (n.tag === curNode) opt.selected = true;
+					nodeSelect.appendChild(opt);
+				}
+			});
+		}
+
+		function refreshDashboard() {
+			return Promise.all([
+				sb.getStatus(),
+				sb.getNodes(),
+				sb.getFeatures(),
+				sb.getProfiles()
+			]).then(function(fresh) {
+				const st = fresh[0] || {};
+				const nd = fresh[1] || [];
+				const ft = fresh[2] || {};
+				const pr = fresh[3] || [];
+				const running = st.running === true;
+				applyRunningVisual(running);
+				statCoreState.textContent = running ? (_('Active') + (st.uptime ? (' · ' + formatUptime(st.uptime)) : '')) : _('Stopped');
+				const shownNode = formatNodeLabel(st, ft);
+				statActiveNode.textContent = shownNode;
+				activeNodeBadge.textContent = shownNode;
+				modeBadgePill.textContent = '⚡ ' + String(ft.mode || st.mode || 'tproxy').toUpperCase();
+				const v6Next = (ft.ipv6_proxy === true || st.ipv6_proxy === true);
+				v6BadgePill.textContent = v6Next ? '🌍 IPv6 Dual-Stack' : 'IPv4 Only';
+				v6BadgePill.style.color = v6Next ? '#10b981' : '';
+				v6BadgePill.style.borderColor = v6Next ? 'rgba(16, 185, 129, 0.35)' : '';
+				const realIpNext = (ft.disable_fakeip !== false && st.disable_fakeip !== false);
+				dnsModePill.textContent = realIpNext ? '🎯 Real-IP' : '🧪 FakeIP';
+				dnsModePill.style.color = realIpNext ? '#10b981' : '#f59e0b';
+				dnsModePill.style.borderColor = realIpNext ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)';
+				chipBypassIran.syncState(ft.bypass_iran !== false);
+				chipBlockAds.syncState(ft.block_ads !== false);
+				chipIpv6.syncState(ft.ipv6_proxy === true);
+				chipRealIp.syncState(realIpNext);
+				statConns.textContent = running ? String(st.connections_count || 0) : '-';
+				statMemory.textContent = formatMem(st.memory);
+				statNodesCount.textContent = String(nd.length);
+				if (!running) {
+					statDlSpeed.textContent = '-';
+					statUlSpeed.textContent = '-';
+				}
+				renderSelectors(pr, nd, ft, st);
+			}).catch(function() {});
+		}
+
+		renderSelectors(profiles, nodes, features, status);
+
+		const activeNodeCard = E('div', {
+			style: 'display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 20px; background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.35);'
+		}, [
+			E('span', { class: 'sb-pulse-dot sb-pulse-green' }),
+			E('span', { class: 'sb-muted', style: 'font-size: 13px;' }, _('Active: ')),
+			activeNodeBadge
+		]);
+
+		// Mobile Floating Dock
+		const mobileDock = sb.renderMobileDock('overview');
+
+		return E('div', { class: 'cbi-map' }, [
+			heroCard,
+
+			// Active Profile & Outbound Node selector card
+			E('div', { class: 'cbi-section sb-hero-card' }, [
+				E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 6px;' }, [
+					E('h3', { style: 'margin: 0;' }, '🌐 ' + _('Active Profile & Outbound Node')),
+					activeNodeCard
+				]),
+				E('p', { class: 'cbi-section-descr', style: 'margin: 0 0 14px 0;' }, _('Switch subscription profile or select a proxy node immediately.')),
+				E('div', { style: 'display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end;' }, [
+					E('div', { style: 'display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 210px;' }, [
+						E('div', { style: 'display: flex; justify-content: space-between; align-items: center;' }, [
+							E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, '📁 ' + _('Active Profile')),
+							E('a', { href: L.url('admin/services/singbox/profiles'), class: 'sb-link', style: 'font-size: 12px; text-decoration: none;' }, '➕ ' + _('Manage'))
+						]),
+						profileSelect
+					]),
+					E('div', { style: 'display: flex; flex-direction: column; gap: 6px; flex: 1.2; min-width: 240px;' }, [
+						E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, '🚀 ' + _('Outbound Node')),
+						nodeSelect
+					])
+				]),
+				E('div', { style: 'margin-top: 10px; min-height: 22px;' }, [switchStatusSpan])
+			]),
+
+			mobileDock
+		]);
+	}
+});

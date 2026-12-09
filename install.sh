@@ -1,0 +1,153 @@
+#!/bin/sh
+# Universal High-Speed Installer for luci-app-singbox on OpenWrt (21.02 - 25.12+)
+# Supports: apk (25.12+) & opkg (21.02-24.10) | Offline local archive & GitHub online install
+# Architectures: x86_64, aarch64/arm64, armv7, armv6, mips, mipsel, mips64, riscv64, i386
+set -e
+
+APP_VER="1.0.0"
+SB_VER="1.14.8"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+
+echo "=========================================================="
+echo "   LuCI-app-Singbox v${APP_VER} Universal Installer"
+echo "   High-Throughput TPROXY/TUN + Kernel Tuning + Sing-box ${SB_VER}"
+echo "=========================================================="
+
+# 0. Pre-flight system telemetry
+RAW_ARCH="$(uname -m)"
+FREE_KB="$(df -k /overlay 2>/dev/null | awk 'NR==2{print $4}')"
+[ -z "$FREE_KB" ] && FREE_KB="$(df -k / 2>/dev/null | awk 'NR==2{print $4}')"
+FREE_MB=$(( ${FREE_KB:-0} / 1024 ))
+RAM_MB="$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
+echo "==> Hardware: Arch=${RAW_ARCH}, RAM=${RAM_MB}MB, FreeStorage=${FREE_MB}MB"
+if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 25 ]; then
+	echo "[WARN] Low storage (${FREE_MB}MB free). At least 25-35MB is recommended for Sing-box core + SRS rules."
+fi
+
+# 1. Install kernel modules & runtime dependencies (opkg or apk)
+if command -v apk >/dev/null 2>&1; then
+	echo "==> Detected apk package manager (OpenWrt 25.12+)"
+	if ! apk info -e curl ca-certificates kmod-nft-tproxy kmod-tun kmod-tcp-bbr kmod-sched conntrack ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode >/dev/null 2>&1; then
+		apk update || true
+		apk add curl ca-certificates kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
+		apk add kmod-tcp-bbr kmod-sched tc-tiny conntrack 2>/dev/null || true
+	else
+		echo "==> Required runtime packages & kernel modules already installed."
+	fi
+elif command -v opkg >/dev/null 2>&1; then
+	echo "==> Detected opkg package manager (OpenWrt 21.02 - 24.10)"
+	MISSING_OPKG=0
+	for pkg in curl ca-bundle kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
+		opkg status "$pkg" 2>/dev/null | grep -q "Status:.*installed" || { MISSING_OPKG=1; break; }
+	done
+	if [ "$MISSING_OPKG" -eq 1 ]; then
+		opkg update || true
+		opkg install curl ca-bundle kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
+		opkg install kmod-tcp-bbr kmod-sched tc conntrack 2>/dev/null || true
+	else
+		opkg install kmod-tcp-bbr kmod-sched tc conntrack 2>/dev/null || true
+		echo "==> Required runtime packages & kernel modules already installed."
+	fi
+else
+	echo "[WARN] Neither apk nor opkg found; continuing with existing system packages."
+fi
+
+# 2. Determine Sing-box binary architecture (-musl preferred for OpenWrt)
+SB_ARCH=""
+case "$RAW_ARCH" in
+	x86_64|amd64) SB_ARCH="linux-amd64-musl" ;;
+	i386|i686) SB_ARCH="linux-386-musl" ;;
+	aarch64|arm64) SB_ARCH="linux-arm64-musl" ;;
+	armv7*|armhf) SB_ARCH="linux-armv7-musl" ;;
+	armv6*) SB_ARCH="linux-armv6" ;;
+	armv5*) SB_ARCH="linux-armv5" ;;
+	mips64el|mips64le) SB_ARCH="linux-mips64le-softfloat" ;;
+	mips64*) SB_ARCH="linux-mips64-softfloat" ;;
+	mipsel|mipsle) SB_ARCH="linux-mipsle-softfloat-musl" ;;
+	mips)
+		# OpenWrt busybox/kernel sometimes reports 'mips' for little-endian boards; detect ELF endianness
+		if printf 'I' | od -to2 2>/dev/null | head -n1 | grep -q '000111'; then
+			SB_ARCH="linux-mipsle-softfloat-musl"
+		else
+			SB_ARCH="linux-mips-softfloat"
+		fi
+		;;
+	riscv64) SB_ARCH="linux-riscv64-musl" ;;
+	*) SB_ARCH="" ;;
+esac
+
+# 3. Check existing Sing-box version (require >= 1.14.7 for latest QUIC/rule optimizations)
+NEED_CORE=0
+if ! command -v sing-box >/dev/null 2>&1 && [ ! -f /usr/bin/sing-box ]; then
+	NEED_CORE=1
+else
+	CUR_VER="$(/usr/bin/sing-box version 2>/dev/null | awk 'NR==1{print $3}')"
+	CUR_NUM="$(echo "$CUR_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
+	if [ -z "$CUR_NUM" ] || [ "$CUR_NUM" -lt 11407 ]; then
+		echo "==> Existing Sing-box (${CUR_VER:-unknown}) is older than 1.14.7; upgrading to v${SB_VER}..."
+		NEED_CORE=1
+	else
+		echo "==> Found compatible Sing-box v${CUR_VER} at /usr/bin/sing-box"
+	fi
+fi
+
+if [ "$NEED_CORE" -eq 1 ]; then
+	if [ -z "$SB_ARCH" ]; then
+		echo "[WARN] Unsupported CPU arch '$RAW_ARCH' for automatic core download. Try feed install."
+		(apk add sing-box || opkg install sing-box) 2>/dev/null || true
+	else
+		echo "==> Downloading Sing-box v${SB_VER} (${SB_ARCH})..."
+		CORE_TAR="/tmp/sing-box-core.tar.gz"
+		CORE_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-${SB_ARCH}.tar.gz"
+		rm -f "$CORE_TAR"
+		(curl -fsSL -k --max-time 120 -o "$CORE_TAR" "$CORE_URL" || curl -fsSL -4 -k --max-time 120 -o "$CORE_TAR" "$CORE_URL" || curl -fsSL -k --max-time 120 -o "$CORE_TAR" "https://ghfast.top/$CORE_URL" || curl -fsSL -4 -k --max-time 120 -o "$CORE_TAR" "https://ghfast.top/$CORE_URL" || wget -O "$CORE_TAR" "$CORE_URL") || true
+		if [ -s "$CORE_TAR" ]; then
+			rm -rf /tmp/sb_core_extract && mkdir -p /tmp/sb_core_extract
+			tar -xzf "$CORE_TAR" -C /tmp/sb_core_extract
+			BIN_PATH="$(find /tmp/sb_core_extract -name sing-box -type f | head -n 1)"
+			if [ -n "$BIN_PATH" ]; then
+				cp "$BIN_PATH" /usr/bin/sing-box
+				chmod +x /usr/bin/sing-box
+				echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box"
+			fi
+			rm -rf "$CORE_TAR" /tmp/sb_core_extract
+		else
+			echo "[WARN] GitHub download failed; falling back to OpenWrt feed sing-box..."
+			(apk add sing-box || opkg install sing-box) 2>/dev/null || true
+		fi
+	fi
+fi
+
+# 4. Install luci-app-singbox from local archive first, or fetch from GitHub
+TMP_DIR="/tmp/singbox_install_$$"
+mkdir -p "$TMP_DIR"
+
+LOCAL_TAR=""
+for cand in "${SCRIPT_DIR}/luci-app-singbox.tar.gz" "/tmp/luci-app-singbox.tar.gz" "./luci-app-singbox.tar.gz"; do
+	if [ -f "$cand" ]; then
+		LOCAL_TAR="$cand"
+		break
+	fi
+done
+
+if [ -n "$LOCAL_TAR" ]; then
+	echo "==> Installing from local archive: $LOCAL_TAR"
+	cp "$LOCAL_TAR" "$TMP_DIR/luci-app-singbox.tar.gz"
+else
+	TAR_URL="https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/luci-app-singbox.tar.gz"
+	echo "==> Fetching luci-app-singbox package from GitHub..."
+	curl -fsSL -k --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || curl -fsSL -4 -k --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL"
+fi
+
+cd "$TMP_DIR"
+tar -xzf luci-app-singbox.tar.gz
+cd luci-app-singbox_1.1.0_all
+sh install.sh
+
+cd /
+rm -rf "$TMP_DIR"
+
+echo "=========================================================="
+echo "   LuCI Sing-box App v${APP_VER} installed successfully!"
+echo "   Open LuCI -> Services -> Sing-box (Hard refresh Ctrl+Shift+R)"
+echo "=========================================================="

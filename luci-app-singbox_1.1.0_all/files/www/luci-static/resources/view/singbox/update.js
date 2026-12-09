@@ -1,0 +1,470 @@
+'use strict';
+'require view';
+'require ui';
+'require singbox.common as sb';
+
+return view.extend({
+	load: function() {
+		return Promise.all([
+			sb.getCoreInfo(),
+			sb.getFeatures(),
+			sb.getDnsSettings()
+		]);
+	},
+
+	render: function(data) {
+		const inf = data[0] || {};
+		const feat = data[1] || {};
+		const dnsCfg = data[2] || {};
+
+		const currentMode = (feat.mode === 'tun') ? 'tun' : 'tproxy';
+		const currentLog = feat.log_level || 'warn';
+		const currentLogEnabled = (feat.log_enabled !== false && feat.log_enabled !== '0');
+		const currentIpv6Proxy = (feat.ipv6_proxy === true || feat.ipv6_proxy === 1 || feat.ipv6_proxy === '1');
+		const currentDisableFakeIp = (feat.disable_fakeip !== false && feat.disable_fakeip !== 0 && feat.disable_fakeip !== '0');
+		const isFullProfile = (inf.is_full_profile === true);
+
+		// 1. Core Runtime Mode, IPv6 & Logging Card
+		const coreResultBox = E('div', { style: 'margin-top: 12px;' });
+
+		const modeSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: 'tproxy' }, 'TProxy (' + _('Zero-Copy High Speed') + ')'),
+			E('option', { value: 'tun' }, 'TUN (' + _('Virtual Interface') + ')')
+		]);
+		modeSelect.value = currentMode;
+
+		const logEnabledSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: '1' }, '🟢 ' + _('Enabled (Standard)')),
+			E('option', { value: '0' }, '🔴 ' + _('Disabled (RAM Saver)'))
+		]);
+		logEnabledSelect.value = currentLogEnabled ? '1' : '0';
+
+		const logSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: 'warn' }, 'Warn (' + _('Recommended') + ')'),
+			E('option', { value: 'info' }, 'Info'),
+			E('option', { value: 'debug' }, 'Debug'),
+			E('option', { value: 'trace' }, 'Trace'),
+			E('option', { value: 'error' }, 'Error')
+		]);
+		logSelect.value = currentLog;
+
+		const ipv6Select = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: '0' }, '🔴 ' + _('Disabled (IPv4 Only · Faster / Safe)')),
+			E('option', { value: '1' }, '🟢 ' + _('Enabled (Dual-Stack IPv6 Tunnel)'))
+		]);
+		ipv6Select.value = currentIpv6Proxy ? '1' : '0';
+
+		const fakeIpSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: '1' }, '🎯 ' + _('Real-IP DNS (Recommended · Android Box/TV Safe)')),
+			E('option', { value: '0' }, '🧪 ' + _('Keep Profile FakeIP (198.18.x / fc00::)'))
+		]);
+		fakeIpSelect.value = currentDisableFakeIp ? '1' : '0';
+
+		const saveCoreBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn',
+			style: 'min-height: 46px; font-size: 15px; background: linear-gradient(135deg, #10b981, #059669); color: #fff;',
+			click: function() {
+				const nextMode = modeSelect.value;
+				const nextLog = logSelect.value;
+				const nextLogEnabled = (logEnabledSelect.value === '1');
+				const nextIpv6Proxy = (ipv6Select.value === '1');
+				const nextDisableFakeIp = (fakeIpSelect.value === '1');
+				saveCoreBtn.disabled = true;
+				saveCoreBtn.textContent = _('Validating & Applying...');
+				coreResultBox.innerHTML = '';
+
+				sb.saveCoreSettings(nextMode, nextLog, nextLogEnabled, nextIpv6Proxy, nextDisableFakeIp).then(function(res) {
+					saveCoreBtn.disabled = false;
+					saveCoreBtn.innerHTML = '<span>💾</span> ' + _('Save & Apply');
+
+					if (res && res.success) {
+						coreResultBox.appendChild(E('div', {
+							class: 'sb-stat-pill',
+							style: 'border-left: 4px solid #10b981; color: #10b981; background: rgba(16, 185, 129, 0.1);'
+						}, [
+							E('p', { style: 'margin: 0; font-weight: 600;' }, '✓ ' + _('Core settings saved and verified.')),
+							E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' },
+								_('Mode: ') + String(res.mode || nextMode).toUpperCase() + ' | ' +
+								_('DNS: ') + (nextDisableFakeIp ? 'Real-IP' : 'FakeIP') + ' | ' +
+								_('IPv6 Proxy: ') + ((res.ipv6_proxy || nextIpv6Proxy) ? _('Enabled') : _('Disabled')) + ' | ' +
+								_('Log: ') + (nextLogEnabled ? String(res.log_level || nextLog).toUpperCase() : 'OFF') +
+								(res.restarted ? (' (' + _('Service Restarted') + ')') : ''))
+						]));
+					} else {
+						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to save core settings')));
+					}
+				}).catch(function(err) {
+					saveCoreBtn.disabled = false;
+					saveCoreBtn.innerHTML = '<span>💾</span> ' + _('Save & Apply');
+					ui.addNotification(null, E('p', {}, err.message || err));
+				});
+			}
+		}, [
+			E('span', { style: 'margin-right: 6px;' }, '💾'),
+			_('Save & Apply')
+		]);
+
+		const coreSettingsCard = E('div', { class: 'cbi-section sb-hero-card' }, [
+			E('h3', { style: 'margin: 0 0 6px 0;' }, '⚙️ ' + _('Core Runtime Mode & Logging')),
+			E('p', { class: 'cbi-section-descr', style: 'margin: 0 0 12px 0;' }, _('Configure kernel packet interception mode (TProxy / TUN), IPv6 proxy tunneling, and memory-saving log switches.')),
+			E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; align-items: end;' }, [
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('Proxy Mode')),
+					modeSelect
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('Log Engine')),
+					logEnabledSelect
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('Log Level')),
+					logSelect
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('IPv6 Proxy Tunnel')),
+					ipv6Select
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('Profile DNS Resolution')),
+					fakeIpSelect
+				]),
+				saveCoreBtn
+			]),
+			E('p', { class: 'sb-muted', style: 'margin: 10px 0 0 0; font-size: 12px;' }, _('Real-IP DNS replaces FakeIP (198.18.x / fc00::) with real resolved IPs via your profile remote DNS so Android Box/TV, IPTV & streaming apps work without conflict.')),
+			coreResultBox
+		]);
+
+		// 2. DNS Settings Card
+		const remoteDnsInput = E('input', {
+			type: 'text',
+			class: 'cbi-input-text sb-large-input',
+			value: dnsCfg.remote_dns || 'https://1.1.1.1/dns-query',
+			disabled: isFullProfile,
+			style: 'width: 100%; box-sizing: border-box; font-family: monospace; font-size: 13px;'
+		});
+
+		const directDnsInput = E('input', {
+			type: 'text',
+			class: 'cbi-input-text sb-large-input',
+			value: dnsCfg.direct_dns || 'local',
+			disabled: isFullProfile,
+			style: 'width: 100%; box-sizing: border-box; font-family: monospace; font-size: 13px;'
+		});
+
+		const dnsStrategySelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			disabled: isFullProfile,
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: 'prefer_ipv4' }, 'Prefer IPv4 (Recommended)'),
+			E('option', { value: 'ipv4_only' }, 'IPv4 Only'),
+			E('option', { value: 'prefer_ipv6' }, 'Prefer IPv6'),
+			E('option', { value: 'ipv6_only' }, 'IPv6 Only')
+		]);
+		dnsStrategySelect.value = dnsCfg.dns_strategy || 'prefer_ipv4';
+
+		const dnsHijackSelect = E('select', {
+			class: 'cbi-input-select sb-large-input',
+			disabled: isFullProfile,
+			style: 'width: 100%; font-size: 14px;'
+		}, [
+			E('option', { value: '1' }, '🟢 ' + _('Enabled (Transparent Port 53 Hijack)')),
+			E('option', { value: '0' }, '🔴 ' + _('Disabled'))
+		]);
+		dnsHijackSelect.value = (dnsCfg.dns_hijack === false) ? '0' : '1';
+
+		const dnsResultBox = E('div', { style: 'margin-top: 12px;' });
+
+		const saveDnsBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn sb-touch-btn-primary',
+			style: 'min-height: 44px; font-size: 14px;',
+			disabled: isFullProfile,
+			click: function() {
+				const rem = remoteDnsInput.value.trim() || 'https://1.1.1.1/dns-query';
+				const dir = directDnsInput.value.trim() || 'local';
+				const strat = dnsStrategySelect.value || 'prefer_ipv4';
+				const hij = (dnsHijackSelect.value === '1');
+				saveDnsBtn.disabled = true;
+				saveDnsBtn.textContent = _('Saving & Validating DNS...');
+				dnsResultBox.innerHTML = '';
+
+				sb.saveDnsSettings(rem, dir, strat, hij).then(function(res) {
+					saveDnsBtn.disabled = false;
+					saveDnsBtn.innerHTML = '<span>💾</span> ' + _('Save DNS Settings');
+					if (res && res.success) {
+						dnsResultBox.appendChild(E('div', {
+							class: 'sb-stat-pill',
+							style: 'border-left: 4px solid #10b981; color: #10b981; background: rgba(16, 185, 129, 0.1);'
+						}, '✓ ' + _('DNS settings saved and verified.') + (res.restarted ? (' (' + _('Service Restarted') + ')') : '')));
+					} else {
+						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to save DNS settings')));
+					}
+				}).catch(function(err) {
+					saveDnsBtn.disabled = false;
+					saveDnsBtn.innerHTML = '<span>💾</span> ' + _('Save DNS Settings');
+					ui.addNotification(null, E('p', {}, err.message || err));
+				});
+			}
+		}, [
+			E('span', { style: 'margin-right: 6px;' }, '💾'),
+			_('Save DNS Settings')
+		]);
+
+		const fullJsonBanner = isFullProfile ? E('div', {
+			class: 'sb-stat-pill',
+			style: 'border-left: 4px solid #3b82f6; margin-bottom: 12px; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;'
+		}, [
+			E('span', { style: 'font-size: 13px;' }, 'ℹ️ ' + _('A Full-JSON profile is active, so DNS servers and routing rules are controlled directly by the profile JSON.')),
+			E('a', { class: 'sb-touch-btn sb-touch-btn-primary', style: 'min-height: 36px; font-size: 12px; text-decoration: none; display: inline-flex; align-items: center;', href: L.url('admin/services/singbox/profiles') }, '📁 ' + _('Edit Profile JSON'))
+		]) : E('span', { style: 'display:none;' });
+
+		const dnsSettingsCard = E('div', { class: 'cbi-section sb-hero-card' }, [
+			E('h3', { style: 'margin: 0 0 6px 0;' }, '🛡️ ' + _('Split-DNS & Upstream Resolvers')),
+			E('p', { class: 'cbi-section-descr', style: 'margin: 0 0 12px 0;' }, _('Configure encrypted remote DoH/UDP resolver and domestic bypass DNS for link/YAML subscriptions.')),
+			fullJsonBanner,
+			E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; align-items: end;' }, [
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('Remote DNS (Proxied)')),
+					remoteDnsInput
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('Direct DNS (Bypass)')),
+					directDnsInput
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('DNS Resolution Strategy')),
+					dnsStrategySelect
+				]),
+				E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' }, [
+					E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, _('DNS Hijack')),
+					dnsHijackSelect
+				]),
+				isFullProfile ? E('span', { style: 'display:none;' }) : saveDnsBtn
+			]),
+			dnsResultBox
+		]);
+
+		// 3. Maintenance & Cache Flush Card
+		const cacheResultBox = E('div', { style: 'margin-top: 10px;' });
+		const clearCacheBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn',
+			style: 'min-height: 44px; font-size: 14px; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.4); color: #60a5fa;',
+			click: function() {
+				clearCacheBtn.disabled = true;
+				clearCacheBtn.textContent = _('Clearing DNS & Network Caches...');
+				cacheResultBox.innerHTML = '';
+
+				sb.clearCache().then(function() {
+					clearCacheBtn.disabled = false;
+					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Caches Now');
+					cacheResultBox.appendChild(E('div', {
+						class: 'sb-stat-pill',
+						style: 'border-left: 4px solid #10b981; color: #10b981; background: rgba(16, 185, 129, 0.1);'
+					}, '✓ ' + _('Dnsmasq DNS cache, Sing-box cache, sockets & conntrack table flushed.')));
+				}).catch(function(err) {
+					clearCacheBtn.disabled = false;
+					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Caches Now');
+					ui.addNotification(null, E('p', {}, err.message || err));
+				});
+			}
+		}, [
+			E('span', { style: 'margin-right: 6px;' }, '🧹'),
+			_('Clear Caches Now')
+		]);
+
+		const cacheCard = E('div', { class: 'cbi-section sb-hero-card' }, [
+			E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;' }, [
+				E('div', {}, [
+					E('h3', { style: 'margin: 0 0 4px 0;' }, '🧹 ' + _('Clear DNS & Socket Cache')),
+					E('p', { class: 'cbi-section-descr', style: 'margin: 0;' }, _('Reset Dnsmasq cache, Sing-box internal DNS, QUIC/UDP source ports, and conntrack table.'))
+				]),
+				clearCacheBtn
+			]),
+			cacheResultBox
+		]);
+
+		// 4. Hardware Stats & Sing-box Binary Updater (Sub-tab 2)
+		const coreVersionText = E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' }, inf.core_version || '-');
+		const updateResultContainer = E('div', { style: 'margin-top: 15px;' });
+
+		const checkBtn = E('button', {
+			class: 'sb-power-btn sb-power-start',
+			style: 'min-height: 46px; font-size: 15px;',
+			click: function() {
+				checkBtn.disabled = true;
+				checkBtn.textContent = _('Checking GitHub Releases...');
+				updateResultContainer.innerHTML = '';
+
+				sb.checkCoreUpdate().then(function(res) {
+					checkBtn.disabled = false;
+					checkBtn.innerHTML = '<span>🔍</span> ' + _('Check for Updates');
+
+					if (!res || res.error) {
+						updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #ef4444; color: #ef4444; margin-top: 15px;' }, [
+							E('p', { style: 'margin: 0;' }, (res && res.error) ? res.error : _('Failed to check for updates.'))
+						]));
+						return;
+					}
+
+					if (res.has_update) {
+						const upgradeBtn = E('button', {
+							class: 'sb-touch-btn sb-touch-btn-primary',
+							style: 'min-height: 48px; font-size: 15px; margin-top: 12px;',
+							click: function() {
+								const statusLine = E('p', { class: 'spinning' }, _('Starting upgrade to ') + res.latest_version + '...');
+								ui.showModal(_('Upgrading Sing-box Core...'), [statusLine]);
+
+								function finishUpgrade(finalMsg) {
+									ui.hideModal();
+									ui.addNotification(null, E('p', {}, _('Core upgraded successfully to: ') + finalMsg), 'info');
+									sb.getCoreInfo().then(function(freshInf) {
+										if (freshInf && freshInf.core_version) {
+											coreVersionText.textContent = freshInf.core_version;
+										}
+									}).catch(function() {});
+									updateResultContainer.innerHTML = '';
+									updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; color: #10b981; margin-top: 15px;' }, [
+										E('h4', { style: 'margin: 0;' }, '✓ ' + _('Sing-box core updated to ') + finalMsg)
+									]));
+								}
+
+								function pollUpgradeProgress() {
+									window.setTimeout(function() {
+										sb.getUpgradeStatus().then(function(st) {
+											if (!st || st.state === 'running') {
+												const stepMap = {
+													downloading: _('Downloading binary archive (using active proxy / mirror fallback)...'),
+													verifying: _('Extracting archive & verifying config compatibility...'),
+													restarting: _('Swapping binary & restarting Sing-box service...')
+												};
+												statusLine.textContent = stepMap[st && st.step] || _('Upgrading in background...');
+												pollUpgradeProgress();
+											} else if (st.state === 'done' && st.success) {
+												finishUpgrade(st.new_version || res.latest_version);
+											} else if (st.state === 'error') {
+												ui.hideModal();
+												ui.addNotification(null, E('p', {}, st.error || _('Upgrade failed.')));
+											} else {
+												pollUpgradeProgress();
+											}
+										}).catch(function() {
+											pollUpgradeProgress();
+										});
+									}, 1500);
+								}
+
+								sb.upgradeCore(res.latest_version).then(function(upRes) {
+									if (upRes && upRes.started) {
+										pollUpgradeProgress();
+									} else if (upRes && upRes.success) {
+										finishUpgrade(upRes.new_version || res.latest_version);
+									} else {
+										ui.hideModal();
+										ui.addNotification(null, E('p', {}, (upRes && upRes.error) ? upRes.error : _('Upgrade failed.')));
+									}
+								}).catch(function(err) {
+									ui.hideModal();
+									ui.addNotification(null, E('p', {}, err.message || err));
+								});
+							}
+						}, [
+							E('span', { style: 'margin-right: 6px;' }, '🚀'),
+							_('One-Tap Upgrade to ') + res.latest_version
+						]);
+
+						updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; margin-top: 15px;' }, [
+							E('h3', { style: 'margin: 0; color: #10b981;' }, '🌟 ' + _('New Update Available: ') + res.latest_version),
+							E('p', { class: 'sb-muted', style: 'margin: 6px 0;' }, _('Current: ') + res.current_version + '  ➔  ' + _('Latest: ') + res.latest_version),
+							upgradeBtn
+						]));
+					} else {
+						updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #3b82f6; color: #10b981; margin-top: 15px;' }, [
+							E('h4', { style: 'margin: 0;' }, '✓ ' + _('Your Sing-box core is up to date!')),
+							E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0;' }, _('Latest release: ') + res.latest_version + ' (' + _('Installed: ') + res.current_version + ')')
+						]));
+					}
+				}).catch(function(err) {
+					checkBtn.disabled = false;
+					checkBtn.innerHTML = '<span>🔍</span> ' + _('Check for Updates');
+					ui.addNotification(null, E('p', {}, err.message || err));
+				});
+			}
+		}, [
+			E('span', { style: 'margin-right: 6px;' }, '🔍'),
+			_('Check for Updates')
+		]);
+
+		const ramText = (inf.mem_total_mb > 0)
+			? ((inf.mem_avail_mb || 0) + ' / ' + inf.mem_total_mb + ' MB' + (inf.is_low_ram ? ' (Low-RAM)' : ''))
+			: '-';
+		const flashText = (inf.flash_free_mb > 0) ? (inf.flash_free_mb + ' MB') : '-';
+
+		const hardwareGrid = E('div', { class: 'sb-stats-grid', style: 'margin-top: 0; margin-bottom: 16px;' }, [
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('LuCI App Version')),
+				E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.0')
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('CPU Architecture')),
+				E('span', { class: 'sb-stat-value' }, inf.arch || 'x86_64')
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Router RAM (Avail / Total)')),
+				E('span', { class: 'sb-stat-value', style: inf.is_low_ram ? 'color: #f59e0b;' : 'color: #10b981;' }, ramText)
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Flash Free')),
+				E('span', { class: 'sb-stat-value' }, flashText)
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('OpenWrt Release')),
+				E('span', { class: 'sb-stat-value' }, inf.os_release || 'OpenWrt 25.12')
+			]),
+			E('div', { class: 'sb-stat-pill' }, [
+				E('span', { class: 'sb-stat-label' }, _('Core Status')),
+				E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, _('Installed'))
+			])
+		]);
+
+		const binaryUpdateCard = E('div', { class: 'sb-hero-card' }, [
+			E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;' }, [
+				E('div', {}, [
+					E('h3', { style: 'margin: 0; font-size: 16px;' }, '📦 ' + _('Sing-box Binary Details')),
+					coreVersionText
+				]),
+				checkBtn
+			]),
+			updateResultContainer
+		]);
+
+		const subTabs = sb.createSubTabs([
+			{ id: 'runtime', label: '⚙️ ' + _('Core, IPv6 & DNS'), content: [coreSettingsCard, dnsSettingsCard, cacheCard] },
+			{ id: 'binary', label: '📦 ' + _('Core Binary & Hardware'), content: [hardwareGrid, binaryUpdateCard] }
+		], 'runtime');
+
+		return E('div', { class: 'cbi-map' }, [
+			E('h2', {}, _('System, Core & Network Settings')),
+			E('div', { class: 'cbi-map-descr' }, _('Manage proxy engine runtime settings, Split-DNS resolvers, hardware headroom, and Sing-box core updates.')),
+			subTabs.root,
+			sb.renderMobileDock('update')
+		]);
+	}
+});
