@@ -1,4 +1,5 @@
 import * as uci from 'uci';
+import * as ubus from 'ubus';
 import * as util from 'singbox.util';
 import * as parser from 'singbox.parser';
 import * as gen from 'singbox.gen';
@@ -99,8 +100,26 @@ function flush_network_caches() {
 }
 
 export function get_service_status() {
-	let pid_str = trim(util.exec_cmd("pgrep -f '/tmp/singbox/config.json'"));
-	let running = length(pid_str) > 0;
+	let pid_str = '';
+	let running = false;
+	try {
+		let ub = ubus.connect();
+		if (ub) {
+			let svc = ub.call('service', 'list', { name: 'singbox' });
+			ub.disconnect();
+			let inst = (svc && svc.singbox && svc.singbox.instances) ? svc.singbox.instances.singbox : null;
+			if (inst && inst.running === true && inst.pid) {
+				running = true;
+				pid_str = '' + inst.pid;
+			}
+		}
+	} catch (e) {}
+
+	if (!running) {
+		pid_str = trim(util.exec_cmd("pgrep -f '/tmp/singbox/config.json'"));
+		running = length(pid_str) > 0;
+	}
+
 	let memory = 0;
 	let uptime = 0;
 	let connections_count = 0;
@@ -139,21 +158,28 @@ export function get_service_status() {
 			}
 		}
 
-		// Live Clash API telemetry (connections, totals, memory, active node)
-		let clash_port = uci_get_opt('main', 'clash_api_port', '9090');
-		let conn_raw = util.exec_cmd('curl -s -m 1 http://127.0.0.1:' + clash_port + '/connections 2>/dev/null');
-		if (conn_raw && length(trim(conn_raw)) > 0) {
-			try {
-				let co = json(conn_raw);
-				if (co) {
-					traffic.down = int(co.downloadTotal || 0);
-					traffic.up = int(co.uploadTotal || 0);
-					connections_count = type(co.connections) === 'array' ? length(co.connections) : 0;
-					if (memory === 0 && co.memory) {
-						memory = int(co.memory / 1024);
-					}
+		// Live Clash API telemetry using jsonfilter (avoids loading large connections array into ucode)
+		let clash_port = uci_get_port('main', 'clash_api_port', '9090');
+		let conn_stats = util.exec_cmd(
+			"raw=$(curl -s -m 1 http://127.0.0.1:" + clash_port + "/connections 2>/dev/null); " +
+			"if [ -n \"$raw\" ]; then " +
+			"printf '%s' \"$raw\" | jsonfilter -e 'dl=@.downloadTotal' -e 'ul=@.uploadTotal' -e 'mem=@.memory' 2>/dev/null; " +
+			"cnt=$(printf '%s' \"$raw\" | jsonfilter -e '@.connections[*].id' 2>/dev/null | wc -l); " +
+			"echo \"cnt=${cnt:-0}\"; " +
+			"fi"
+		);
+		if (conn_stats && length(trim(conn_stats)) > 0) {
+			for (let line in split(conn_stats, '\n')) {
+				let kv = split(trim(line), '=');
+				if (length(kv) === 2) {
+					let k = kv[0];
+					let v = replace(kv[1], /[';]/g, '');
+					if (k === 'dl') traffic.down = int(v || 0);
+					else if (k === 'ul') traffic.up = int(v || 0);
+					else if (k === 'cnt') connections_count = int(v || 0);
+					else if (k === 'mem' && memory === 0) memory = int(int(v || 0) / 1024);
 				}
-			} catch (e) {}
+			}
 		}
 
 		let proxy_raw = util.exec_cmd('curl -s -m 1 http://127.0.0.1:' + clash_port + '/proxies/proxy 2>/dev/null');
@@ -2632,15 +2658,12 @@ export function run_speed_test(route_type, streams, target) {
 };
 
 export function get_logs(lines_count) {
-	let num = lines_count || 100;
-	let log_content = util.read_file('/var/log/singbox.log');
-	if (log_content) {
-		let lines = split(log_content, '\n');
-		let total = length(lines);
-		if (total > num) {
-			lines = slice(lines, total - num);
-		}
-		return lines;
+	let num = int(lines_count || 100);
+	if (num < 1) num = 100;
+	if (num > 2000) num = 2000;
+	if (util.file_exists('/var/log/singbox.log')) {
+		let tail_logs = util.exec_cmd('tail -n ' + num + ' /var/log/singbox.log 2>/dev/null');
+		return split(tail_logs, '\n');
 	}
 	let sys_logs = util.exec_cmd('logread -e sing-box -l ' + num);
 	return split(sys_logs, '\n');

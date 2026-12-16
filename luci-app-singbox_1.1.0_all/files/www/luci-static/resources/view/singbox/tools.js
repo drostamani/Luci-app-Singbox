@@ -328,7 +328,13 @@ return view.extend({
 				}).catch(function(err) {
 					runDnsTestBtn.disabled = false;
 					runDnsTestBtn.innerHTML = '<span>🔍</span> ' + _('Test DNS Resolution');
-					ui.addNotification(null, E('p', {}, err.message || err));
+					const msg = (err && err.message) ? err.message : String(err || _('RPC request failed'));
+					dnsResultBox.innerHTML = '';
+					dnsResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #ef4444; color: #ef4444;' }, [
+						E('p', { style: 'margin: 0; font-weight: 600;' }, _('DNS Test Request Failed')),
+						E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 12px;' }, msg + ' — ' + _('If you recently upgraded or restarted rpcd, please refresh and sign in again.'))
+					]));
+					ui.addNotification(null, E('p', {}, msg));
 				});
 			}
 		}, [
@@ -466,7 +472,13 @@ return view.extend({
 				}).catch(function(err) {
 					runNatBtn.disabled = false;
 					runNatBtn.innerHTML = '<span>⚡</span> ' + _('Test NAT Type');
-					ui.addNotification(null, E('p', {}, err.message || err));
+					const msg = (err && err.message) ? err.message : String(err || _('RPC request failed'));
+					natResultBox.innerHTML = '';
+					natResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #ef4444; color: #ef4444;' }, [
+						E('p', { style: 'margin: 0; font-weight: 600;' }, _('NAT Test Request Failed')),
+						E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 12px;' }, msg + ' — ' + _('If you recently upgraded or restarted rpcd, please refresh and sign in again.'))
+					]));
+					ui.addNotification(null, E('p', {}, msg));
 				});
 			}
 		}, [

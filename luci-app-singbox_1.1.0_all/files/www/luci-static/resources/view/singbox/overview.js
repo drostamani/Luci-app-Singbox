@@ -115,8 +115,10 @@ return view.extend({
 
 		const statCoreState = E('span', { class: 'sb-stat-value', style: currentRunning ? 'color: #10b981;' : 'color: #ef4444;' }, currentRunning ? (_('Active') + (status.uptime ? (' · ' + formatUptime(status.uptime)) : '')) : _('Stopped'));
 		const statActiveNode = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, formatNodeLabel(status, features));
-		const statDlSpeed = E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, currentRunning ? ('0 B/s (' + sb.formatBytes((status.traffic && status.traffic.down) || 0) + ')') : '-');
-		const statUlSpeed = E('span', { class: 'sb-stat-value', style: 'color: #38bdf8;' }, currentRunning ? ('0 B/s (' + sb.formatBytes((status.traffic && status.traffic.up) || 0) + ')') : '-');
+		const statDlTotal = E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.down) || 0) : '-');
+		const statDlSpeed = E('span', { style: 'font-size: 12px; color: #94a3b8; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
+		const statUlTotal = E('span', { class: 'sb-stat-value', style: 'color: #38bdf8;' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.up) || 0) : '-');
+		const statUlSpeed = E('span', { style: 'font-size: 12px; color: #94a3b8; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
 		const statConns = E('span', { class: 'sb-stat-value' }, currentRunning ? String(status.connections_count || 0) : '-');
 		const statMemory = E('span', { class: 'sb-stat-value' }, formatMem(status.memory));
 		const statNodesCount = E('span', { class: 'sb-stat-value' }, String(nodes.length));
@@ -133,10 +135,12 @@ return view.extend({
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('↓ Download')),
+				statDlTotal,
 				statDlSpeed
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('↑ Upload')),
+				statUlTotal,
 				statUlSpeed
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
@@ -273,8 +277,10 @@ return view.extend({
 				if (st.mode) {
 					modeBadgePill.textContent = '⚡ ' + String(st.mode).toUpperCase();
 				}
-				statDlSpeed.textContent = running ? (sb.formatSpeed(dDown / dt) + ' (' + sb.formatBytes(curDown) + ')') : '-';
-				statUlSpeed.textContent = running ? (sb.formatSpeed(dUp / dt) + ' (' + sb.formatBytes(curUp) + ')') : '-';
+				statDlTotal.textContent = running ? sb.formatBytes(curDown) : '-';
+				statDlSpeed.textContent = running ? sb.formatSpeed(dDown / dt) : '';
+				statUlTotal.textContent = running ? sb.formatBytes(curUp) : '-';
+				statUlSpeed.textContent = running ? sb.formatSpeed(dUp / dt) : '';
 				statConns.textContent = running ? String(st.connections_count || 0) : '-';
 				statMemory.textContent = formatMem(st.memory);
 			}).catch(function() {});
@@ -450,8 +456,10 @@ return view.extend({
 				statMemory.textContent = formatMem(st.memory);
 				statNodesCount.textContent = String(nd.length);
 				if (!running) {
-					statDlSpeed.textContent = '-';
-					statUlSpeed.textContent = '-';
+					statDlTotal.textContent = '-';
+					statDlSpeed.textContent = '';
+					statUlTotal.textContent = '-';
+					statUlSpeed.textContent = '';
 				}
 				renderSelectors(pr, nd, ft, st);
 			}).catch(function() {});

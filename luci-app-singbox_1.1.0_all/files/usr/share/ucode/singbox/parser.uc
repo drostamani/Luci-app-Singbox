@@ -38,13 +38,13 @@ export function resolve_memory_profile(mem_total_mb) {
 		if (mt && mt[1]) mem_mb = int(int(mt[1]) / 1024);
 	}
 	if (mem_mb > 0 && mem_mb <= 64) {
-		return { mem_mb: mem_mb, gc_percent: 30, memory_limit: '28m', dns_cache_capacity: 512, allow_heavy_ads: false };
+		return { mem_mb: mem_mb, gc_percent: 50, memory_limit: '28m', dns_cache_capacity: 512, allow_heavy_ads: false };
 	}
 	if (mem_mb <= 0 || mem_mb <= 128) {
 		return { mem_mb: mem_mb, gc_percent: 40, memory_limit: '48m', dns_cache_capacity: 1024, allow_heavy_ads: false };
 	}
 	if (mem_mb <= 256) {
-		return { mem_mb: mem_mb, gc_percent: 60, memory_limit: '80m', dns_cache_capacity: 2048, allow_heavy_ads: true };
+		return { mem_mb: mem_mb, gc_percent: 60, memory_limit: '80m', dns_cache_capacity: 2048, allow_heavy_ads: false };
 	}
 	if (mem_mb <= 512) {
 		return { mem_mb: mem_mb, gc_percent: 80, memory_limit: '110m', dns_cache_capacity: 4096, allow_heavy_ads: true };
@@ -52,7 +52,10 @@ export function resolve_memory_profile(mem_total_mb) {
 	if (mem_mb <= 1536) {
 		return { mem_mb: mem_mb, gc_percent: 100, memory_limit: '180m', dns_cache_capacity: 4096, allow_heavy_ads: true };
 	}
-	return { mem_mb: mem_mb, gc_percent: 100, memory_limit: '256m', dns_cache_capacity: 4096, allow_heavy_ads: true };
+	if (mem_mb <= 1792) {
+		return { mem_mb: mem_mb, gc_percent: 100, memory_limit: '256m', dns_cache_capacity: 4096, allow_heavy_ads: true };
+	}
+	return { mem_mb: mem_mb, gc_percent: 100, memory_limit: '512m', dns_cache_capacity: 4096, allow_heavy_ads: true };
 };
 
 export function resolve_srs_path(filename) {
@@ -950,17 +953,18 @@ export function adapt_full_profile(profile, opts) {
 	if (!p.experimental) p.experimental = {};
 	p.experimental.clash_api = {
 		external_controller: '127.0.0.1:' + clash_api_port,
-		external_ui: 'ui',
 		secret: ''
 	};
 	if (!p.experimental.cache_file) {
 		p.experimental.cache_file = {
 			enabled: true,
-			path: '/tmp/singbox_cache.db'
+			path: '/tmp/singbox_cache.db',
+			store_rdrc: false
 		};
 	} else {
 		p.experimental.cache_file.enabled = true;
 		p.experimental.cache_file.path = '/tmp/singbox_cache.db';
+		p.experimental.cache_file.store_rdrc = false;
 	}
 	let mem_prof = resolve_memory_profile(options.mem_total_mb);
 	if (!p.experimental.debug || type(p.experimental.debug) !== 'object') {
@@ -1008,6 +1012,7 @@ export function adapt_full_profile(profile, opts) {
 				if (is_tun_mode) continue;
 				has_tproxy = true;
 				ib.listen = '::';
+				if (!ib.udp_timeout) ib.udp_timeout = '3m';
 				push(adapted_inbounds, ib);
 			} else if (ib.type === 'mixed' || ib.tag === 'mixed-in') {
 				has_mixed = true;
@@ -1039,7 +1044,8 @@ export function adapt_full_profile(profile, opts) {
 			type: 'tproxy',
 			tag: 'tproxy-in',
 			listen: '::',
-			listen_port: 1536
+			listen_port: 1536,
+			udp_timeout: '3m'
 		});
 	}
 
@@ -1138,6 +1144,10 @@ export function adapt_full_profile(profile, opts) {
 			if (r.ip_version === 6 && r.action === 'reject' && !r.inbound && !r.outbound && !r.domain && !r.domain_suffix && !r.rule_set && !r.port && !r.protocol) {
 				continue;
 			}
+			if (r.action === 'reject' && r.port === 443 && r.network === 'udp' && !r.inbound && !r.domain && !r.domain_suffix && !r.rule_set && !r.ip_cidr) {
+				has_quic_reject = true;
+				continue;
+			}
 			if (!block_ads && matches_rule_set_map(r, ad_tag_set)) {
 				continue;
 			}
@@ -1148,9 +1158,6 @@ export function adapt_full_profile(profile, opts) {
 				continue;
 			}
 			push(filtered_rules, r);
-			if (r.action === 'reject' && r.port === 443 && r.network === 'udp') {
-				has_quic_reject = true;
-			}
 			if (r.action === 'reject' && r.domain_suffix && type(r.domain_suffix) === 'array') {
 				for (let ds in r.domain_suffix) {
 					if (ds === 'mask.icloud.com') has_apple_reject = true;
@@ -1159,8 +1166,10 @@ export function adapt_full_profile(profile, opts) {
 		}
 
 		let dns_hijack = (options.dns_hijack !== false && options.dns_hijack !== 0 && options.dns_hijack !== '0');
+		let block_quic = (options.block_quic !== false && options.block_quic !== 0 && options.block_quic !== '0');
 		let ordered_rules = [
 			{ inbound: ['dns-in'], action: 'hijack-dns' },
+			{ port: 123, network: 'udp', outbound: 'direct' },
 			{ action: 'sniff' }
 		];
 		if (dns_hijack) {
@@ -1172,16 +1181,20 @@ export function adapt_full_profile(profile, opts) {
 				action: 'reject'
 			});
 		}
-		push(ordered_rules, {
-			port: 123,
-			network: 'udp',
-			outbound: 'direct'
-		});
 		if (length(ntp_domains) > 0) {
 			push(ordered_rules, {
 				domain_suffix: ntp_domains,
 				outbound: 'direct'
 			});
+		}
+		if (block_quic || has_quic_reject) {
+			if (options.block_quic !== false && options.block_quic !== 0 && options.block_quic !== '0') {
+				push(ordered_rules, {
+					port: 443,
+					network: 'udp',
+					action: 'reject'
+				});
+			}
 		}
 		for (let r in filtered_rules) {
 			push(ordered_rules, r);
@@ -1197,15 +1210,6 @@ export function adapt_full_profile(profile, opts) {
 					'apple-relay.fastly-edge.com',
 					'apple-relay.cloudflare.com'
 				],
-				action: 'reject'
-			});
-		}
-
-		// Reject international QUIC (UDP 443) to prevent bufferbloat and force high-speed TCP HTTP/2
-		if (!has_quic_reject) {
-			push(p.route.rules, {
-				port: 443,
-				network: 'udp',
 				action: 'reject'
 			});
 		}

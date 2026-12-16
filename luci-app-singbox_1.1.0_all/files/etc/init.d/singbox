@@ -106,12 +106,26 @@ ready_hook() {
 	spawn_ready_hook "$mode" "$tproxy_port"
 }
 
+is_vm_env() {
+	if [ -d /sys/bus/virtio/drivers/virtio_net ]; then
+		return 0
+	fi
+	if grep -qE '(^|[[:space:]])hypervisor([[:space:]]|$)' /proc/cpuinfo 2>/dev/null; then
+		return 0
+	fi
+	if cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/bios_vendor 2>/dev/null | grep -qiE 'QEMU|KVM|VMware|VirtualBox|Bochs|Proxmox|Xen|Hyper-V|Microsoft'; then
+		return 0
+	fi
+	return 1
+}
+
 start_service() {
 	config_load singbox
-	local enabled mode tproxy_port
+	local enabled mode tproxy_port quic_gso
 	config_get_bool enabled main enabled 0
 	config_get mode main mode "tproxy"
 	config_get tproxy_port main tproxy_port "1536"
+	config_get quic_gso main quic_disable_gso "auto"
 
 	[ "$enabled" -eq 1 ] || return 0
 
@@ -149,9 +163,9 @@ start_service() {
 	local mem_kb gc_percent mem_limit sb_env
 	mem_kb="$(awk '/MemTotal/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
 	case "$mem_kb" in ''|*[!0-9]*) mem_kb=0 ;; esac
-	# Prevent virtio/NAT UDP GSO burst drops and QUIC upload pacing stalls; apply 5-tier Go GC/memory budget
+	# Prevent virtio/NAT UDP GSO burst drops in VMs while keeping GSO enabled on physical kernels; apply 6-tier Go GC/memory budget
 	if [ "$mem_kb" -le 65536 ]; then
-		gc_percent=30
+		gc_percent=50
 		mem_limit="28MiB"
 	elif [ "$mem_kb" -le 131072 ]; then
 		gc_percent=40
@@ -165,11 +179,21 @@ start_service() {
 	elif [ "$mem_kb" -le 1572864 ]; then
 		gc_percent=100
 		mem_limit="180MiB"
-	else
+	elif [ "$mem_kb" -le 1835008 ]; then
 		gc_percent=100
 		mem_limit="256MiB"
+	else
+		gc_percent=100
+		mem_limit="512MiB"
 	fi
-	sb_env="QUIC_GO_DISABLE_GSO=true GOGC=${gc_percent} GOMEMLIMIT=${mem_limit}"
+	local disable_gso=0
+	case "$quic_gso" in
+		1|true|yes) disable_gso=1 ;;
+		0|false|no) disable_gso=0 ;;
+		*) is_vm_env && disable_gso=1 ;;
+	esac
+	sb_env="GOGC=${gc_percent} GOMEMLIMIT=${mem_limit}"
+	[ "$disable_gso" -eq 1 ] && sb_env="QUIC_GO_DISABLE_GSO=true ${sb_env}"
 
 	procd_open_instance singbox
 	procd_set_param command /bin/sh -c '(/etc/init.d/singbox ready_hook "$1" "$2" </dev/null >/dev/null 2>&1 &); exec /usr/bin/sing-box run -c "$3"' _ "$mode" "$tproxy_port" "$CONF_FILE"

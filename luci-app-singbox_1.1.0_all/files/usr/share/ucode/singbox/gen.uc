@@ -18,13 +18,15 @@ export function generate_config(opts) {
 	let ntp_domains = parser.collect_ntp_domains(options.ntp_servers);
 	let dns_hijack = (options.dns_hijack !== false && options.dns_hijack !== 0 && options.dns_hijack !== '0');
 	let disable_fakeip = (options.disable_fakeip !== false && options.disable_fakeip !== 0 && options.disable_fakeip !== '0');
+	let block_quic = (options.block_quic !== false && options.block_quic !== 0 && options.block_quic !== '0');
 
 	let inbounds = [
 		{
 			type: 'tproxy',
 			tag: 'tproxy-in',
 			listen: '::',
-			listen_port: tproxy_port
+			listen_port: tproxy_port,
+			udp_timeout: '3m'
 		},
 		{
 			type: 'mixed',
@@ -41,23 +43,24 @@ export function generate_config(opts) {
 	];
 
 	if (options.mode === 'tun') {
+		let tun_ib = {
+			type: 'tun',
+			tag: 'tun-in',
+			interface_name: 'tun0',
+			address: ipv6_proxy ? [
+				'172.19.0.1/30',
+				'fdfe:dcba:9876::1/126'
+			] : [
+				'172.19.0.1/30'
+			],
+			mtu: 9000,
+			auto_route: true,
+			strict_route: false,
+			stack: tun_stack,
+			endpoint_independent_nat: true
+		};
 		inbounds = [
-			{
-				type: 'tun',
-				tag: 'tun-in',
-				interface_name: 'tun0',
-				address: ipv6_proxy ? [
-					'172.19.0.1/30',
-					'fdfe:dcba:9876::1/126'
-				] : [
-					'172.19.0.1/30'
-				],
-				mtu: 9000,
-				auto_route: true,
-				strict_route: false,
-				stack: tun_stack,
-				endpoint_independent_nat: true
-			},
+			tun_ib,
 			{
 				type: 'mixed',
 				tag: 'mixed-in',
@@ -224,11 +227,16 @@ export function generate_config(opts) {
 		}
 	}
 
-	// Route rules (deterministic 1.14+ order: dns-in hijack -> sniff -> dns protocol hijack -> ipv6 reject -> private/bypass)
+	// Route rules (deterministic 1.14+ order: dns-in hijack -> NTP -> sniff -> dns protocol hijack -> ipv6 reject -> private -> QUIC reject -> rule_sets)
 	let rules = [
 		{
 			inbound: ['dns-in'],
 			action: 'hijack-dns'
+		},
+		{
+			port: 123,
+			network: 'udp',
+			outbound: 'direct'
 		},
 		{
 			action: 'sniff'
@@ -248,11 +256,6 @@ export function generate_config(opts) {
 		});
 	}
 
-	push(rules, {
-		port: 123,
-		network: 'udp',
-		outbound: 'direct'
-	});
 	if (length(ntp_domains) > 0) {
 		push(rules, {
 			domain_suffix: ntp_domains,
@@ -266,17 +269,19 @@ export function generate_config(opts) {
 	});
 	push(rules, {
 		ip_cidr: [
-			'127.0.0.0/8',
-			'::1/128',
-			'10.0.0.0/8',
-			'172.16.0.0/12',
-			'192.168.0.0/16',
-			'169.254.0.0/16',
 			'224.0.0.0/4',
 			'240.0.0.0/4'
 		],
 		outbound: 'direct'
 	});
+
+	if (block_quic) {
+		push(rules, {
+			port: 443,
+			network: 'udp',
+			action: 'reject'
+		});
+	}
 
 	if (block_ads) {
 		let ad_sets = [];
@@ -576,7 +581,7 @@ export function generate_config(opts) {
 		});
 	}
 
-	// Prevent double-proxy stalls on iOS and QUIC UDP 443 bufferbloat
+	// Prevent double-proxy stalls on iOS
 	push(rules, {
 		domain_suffix: [
 			'mask.icloud.com',
@@ -584,11 +589,6 @@ export function generate_config(opts) {
 			'apple-relay.fastly-edge.com',
 			'apple-relay.cloudflare.com'
 		],
-		action: 'reject'
-	});
-	push(rules, {
-		port: 443,
-		network: 'udp',
 		action: 'reject'
 	});
 
@@ -615,11 +615,11 @@ export function generate_config(opts) {
 			cache_file: {
 				enabled: true,
 				path: '/tmp/singbox_cache.db',
-				store_fakeip: !disable_fakeip
+				store_fakeip: !disable_fakeip,
+				store_rdrc: false
 			},
 			clash_api: {
 				external_controller: '127.0.0.1:' + clash_api_port,
-				external_ui: 'ui',
 				secret: ''
 			},
 			debug: {

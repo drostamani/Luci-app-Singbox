@@ -225,11 +225,12 @@ table inet singbox {
 	chain prerouting {
 		type filter hook prerouting priority mangle; policy accept;
 		iif "lo" meta mark != $OUT_FWMARK return
+		meta l4proto != { tcp, udp } return
+		meta mark $FWMARK return
 		fib daddr type { local, multicast, broadcast } return
 		ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
 		$v6_pre_cidr
 		udp dport { 67, 68, 123, 546, 547 } return
-		meta mark $FWMARK return
 		meta nfproto ipv4 meta l4proto { tcp, udp } tproxy ip to :$PORT meta mark set $FWMARK accept
 		$v6_pre_tproxy
 	}
@@ -298,7 +299,7 @@ case "$ACTION" in
 		;;
 	cleanup)
 		stop_nft
-		local need_fw4=0
+		need_fw4=0
 		if [ -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ]; then
 			rm -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
 			need_fw4=1

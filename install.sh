@@ -13,15 +13,22 @@ echo "   LuCI-app-Singbox v${APP_VER} Universal Installer"
 echo "   High-Throughput TPROXY/TUN + Kernel Tuning + Sing-box ${SB_VER}"
 echo "=========================================================="
 
-# 0. Pre-flight system telemetry
+# 0. Pre-flight system telemetry & compatibility checks
+if ! command -v fw4 >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
+	echo "[ERROR] fw4/nftables not found. OpenWrt 22.03+ (firewall4) is required; OpenWrt 21.02 and older (fw3/iptables) are not supported." >&2
+	exit 1
+fi
 RAW_ARCH="$(uname -m)"
 FREE_KB="$(df -k /overlay 2>/dev/null | awk 'NR==2{print $4}')"
 [ -z "$FREE_KB" ] && FREE_KB="$(df -k / 2>/dev/null | awk 'NR==2{print $4}')"
 FREE_MB=$(( ${FREE_KB:-0} / 1024 ))
 RAM_MB="$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
 echo "==> Hardware: Arch=${RAW_ARCH}, RAM=${RAM_MB}MB, FreeStorage=${FREE_MB}MB"
-if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 25 ]; then
-	echo "[WARN] Low storage (${FREE_MB}MB free). At least 25-35MB is recommended for Sing-box core + SRS rules."
+if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 15 ]; then
+	echo "[ERROR] Insufficient storage (${FREE_MB}MB free). At least 30MB is required for Sing-box core + SRS rules. Aborting." >&2
+	exit 1
+elif [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 30 ]; then
+	echo "[WARN] Low storage (${FREE_MB}MB free). At least 30MB is recommended for Sing-box core + SRS rules."
 fi
 
 # 1. Install kernel modules & runtime dependencies (opkg or apk)
