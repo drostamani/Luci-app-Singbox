@@ -5,9 +5,12 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "==> Installing luci-app-singbox files..."
 IS_FRESH_INSTALL=1
-if [ -f /etc/config/singbox ]; then
+if [ -s /etc/config/singbox ] && uci -q show singbox >/dev/null 2>&1; then
 	cp /etc/config/singbox /tmp/singbox.uci.bak
 	IS_FRESH_INSTALL=0
+elif [ -e /etc/config/singbox ]; then
+	echo "[WARN] Removing corrupt or empty /etc/config/singbox..."
+	rm -f /etc/config/singbox
 fi
 cp -r "$DIR/files/"* /
 rm -f /www/luci-static/resources/view/singbox/routing.js /www/luci-static/resources/view/singbox/dns.js /www/luci-static/resources/view/singbox/settings.js /www/luci-static/resources/singbox/subsform.js /usr/share/rpcd/acl.d/luci.sbclient.json /usr/share/ucode/singbox/hysteria.uc /usr/share/ucode/singbox/xray.uc /usr/share/ucode/singbox/awg.uc 2>/dev/null || true

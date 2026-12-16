@@ -7,13 +7,41 @@ set -e
 APP_VER="1.1.0"
 SB_VER="1.14.8"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CORE_TAR="/tmp/sing-box-core.tar.gz"
+CORE_EXTRACT="/tmp/sb_core_extract"
+TMP_DIR=""
+WRAP_DIR=""
+CLEAN_INSTALL=0
+
+for arg in "$@"; do
+	case "$arg" in
+		--clean) CLEAN_INSTALL=1 ;;
+		--help|-h)
+			echo "Usage: sh $0 [--clean]"
+			echo "  --clean   Remove previous Sing-box configs/profiles/state before reinstalling"
+			exit 0
+			;;
+		*)
+			echo "[ERROR] Unknown option: $arg" >&2
+			exit 1
+			;;
+	esac
+done
+
+cleanup_on_exit() {
+	rm -rf "$CORE_TAR" "$CORE_EXTRACT" "$TMP_DIR" "$WRAP_DIR" \
+		/tmp/singbox_install_* /tmp/sb_v4bin_* /tmp/sb_pkg* \
+		/tmp/luci-app-singbox_* /tmp/luci-app-singbox*.apk \
+		/tmp/luci-app-singbox.tar.gz.part /tmp/singbox.uci.bak 2>/dev/null || true
+}
+trap cleanup_on_exit EXIT INT TERM
 
 echo "=========================================================="
 echo "   LuCI-app-Singbox v${APP_VER} Universal Installer"
 echo "   High-Throughput TPROXY/TUN + Kernel Tuning + Sing-box ${SB_VER}"
 echo "=========================================================="
 
-# 0. Pre-flight system telemetry & compatibility checks
+# 0. Pre-flight system telemetry, compatibility & idempotent cleanup
 if ! command -v fw4 >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
 	echo "[ERROR] fw4/nftables not found. OpenWrt 25.12+ (firewall4) is required." >&2
 	exit 1
@@ -22,6 +50,65 @@ if ! command -v apk >/dev/null 2>&1; then
 	echo "[ERROR] Requires OpenWrt 25.12+ (apk). Legacy opkg / OpenWrt 24.x and older are not supported." >&2
 	exit 1
 fi
+
+preflight_cleanup() {
+	echo "==> Running pre-flight cleanup for idempotent install..."
+	if [ -x /etc/init.d/singbox ]; then
+		/etc/init.d/singbox stop >/dev/null 2>&1 || true
+	fi
+	killall sing-box >/dev/null 2>&1 || true
+
+	rm -rf "$CORE_TAR" "$CORE_EXTRACT" /tmp/singbox_install_* /tmp/sb_v4bin_* /tmp/sb_pkg* \
+		/tmp/luci-app-singbox_* /tmp/luci-app-singbox*.apk /tmp/luci-app-singbox.tar.gz.part \
+		/tmp/luci-indexcache* /tmp/luci-modulecache /tmp/singbox.uci.bak 2>/dev/null || true
+
+	if [ -f /tmp/luci-app-singbox.tar.gz ]; then
+		if [ "$CLEAN_INSTALL" -eq 1 ] || [ ! -s /tmp/luci-app-singbox.tar.gz ] || ! tar -tzf /tmp/luci-app-singbox.tar.gz >/dev/null 2>&1; then
+			rm -f /tmp/luci-app-singbox.tar.gz 2>/dev/null || true
+		fi
+	fi
+
+	rm -f /www/luci-static/resources/view/singbox/routing.js \
+		/www/luci-static/resources/view/singbox/dns.js \
+		/www/luci-static/resources/view/singbox/settings.js \
+		/www/luci-static/resources/singbox/subsform.js \
+		/usr/share/rpcd/acl.d/luci.sbclient.json \
+		/usr/share/ucode/singbox/hysteria.uc \
+		/usr/share/ucode/singbox/xray.uc \
+		/usr/share/ucode/singbox/awg.uc 2>/dev/null || true
+
+	if apk info -e luci-app-singbox >/dev/null 2>&1; then
+		if [ "$CLEAN_INSTALL" -eq 1 ]; then
+			apk del luci-app-singbox >/dev/null 2>&1 || true
+		else
+			apk fix luci-app-singbox >/dev/null 2>&1 || true
+		fi
+	fi
+
+	if [ -e /usr/bin/sing-box ] || [ -e /usr/bin/sing-box.new ]; then
+		rm -f /usr/bin/sing-box.new 2>/dev/null || true
+		if [ -e /usr/bin/sing-box ]; then
+			if [ ! -s /usr/bin/sing-box ] || [ ! -x /usr/bin/sing-box ] || ! /usr/bin/sing-box version >/dev/null 2>&1; then
+				echo "[WARN] Removing incomplete or corrupt /usr/bin/sing-box binary..."
+				rm -f /usr/bin/sing-box
+			fi
+		fi
+	fi
+
+	if [ -e /etc/config/singbox ]; then
+		if [ "$CLEAN_INSTALL" -eq 1 ]; then
+			echo "==> --clean: removing previous /etc/config/singbox and /etc/singbox state..."
+			rm -rf /etc/config/singbox /etc/singbox /tmp/singbox /tmp/singbox_cache.db 2>/dev/null || true
+		elif [ ! -s /etc/config/singbox ] || ! uci -q show singbox >/dev/null 2>&1; then
+			echo "[WARN] Corrupt or empty /etc/config/singbox detected; removing for clean recreation..."
+			rm -f /etc/config/singbox
+		fi
+	elif [ "$CLEAN_INSTALL" -eq 1 ]; then
+		rm -rf /etc/singbox /tmp/singbox /tmp/singbox_cache.db 2>/dev/null || true
+	fi
+}
+
+preflight_cleanup
 RAW_ARCH="$(uname -m)"
 FREE_KB="$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')"
 [ -z "$FREE_KB" ] && FREE_KB="$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}')"
@@ -63,20 +150,21 @@ fi
 
 # 1. Install kernel modules & runtime dependencies (apk - OpenWrt 25.12+)
 with_ipv4_fetch() {
-	local wrap_dir="/tmp/sb_v4bin_$$"
+	WRAP_DIR="/tmp/sb_v4bin_$$"
 	local rc=0
-	mkdir -p "$wrap_dir"
+	mkdir -p "$WRAP_DIR"
 	if [ -x /bin/uclient-fetch ]; then
-		cat << 'EOF' > "${wrap_dir}/wget"
+		cat << 'EOF' > "${WRAP_DIR}/wget"
 #!/bin/sh
 exec /bin/uclient-fetch -4 "$@"
 EOF
-		chmod 755 "${wrap_dir}/wget"
-		PATH="${wrap_dir}:$PATH" "$@" || rc=$?
+		chmod 755 "${WRAP_DIR}/wget"
+		PATH="${WRAP_DIR}:$PATH" "$@" || rc=$?
 	else
 		"$@" || rc=$?
 	fi
-	rm -rf "$wrap_dir"
+	rm -rf "$WRAP_DIR"
+	WRAP_DIR=""
 	return "$rc"
 }
 
@@ -136,16 +224,16 @@ LATEST_SB_VER="$( (curl -fsSL --max-time 15 -H 'User-Agent: singbox-installer' "
 SB_NUM="$(echo "$SB_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
 
 NEED_CORE=0
-if ! command -v sing-box >/dev/null 2>&1 && [ ! -f /usr/bin/sing-box ]; then
+if [ ! -s /usr/bin/sing-box ] || [ ! -x /usr/bin/sing-box ]; then
 	NEED_CORE=1
 else
 	CUR_VER="$(/usr/bin/sing-box version 2>/dev/null | awk 'NR==1{print $3}')"
 	CUR_NUM="$(echo "$CUR_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
-	if [ -z "$CUR_NUM" ] || [ "$CUR_NUM" -lt "${SB_NUM:-11408}" ]; then
-		echo "==> Existing Sing-box (${CUR_VER:-unknown}) is older than v${SB_VER}; upgrading..."
+	if [ -z "$CUR_VER" ] || [ -z "$CUR_NUM" ] || [ "$CUR_NUM" -lt "${SB_NUM:-11408}" ]; then
+		echo "==> Existing Sing-box (${CUR_VER:-corrupt/unknown}) needs update to v${SB_VER}..."
 		NEED_CORE=1
 	else
-		echo "==> Found up-to-date Sing-box v${CUR_VER} at /usr/bin/sing-box"
+		echo "==> Found healthy Sing-box v${CUR_VER} at /usr/bin/sing-box"
 	fi
 fi
 
@@ -178,15 +266,19 @@ if [ "$NEED_CORE" -eq 1 ]; then
 				rm -f "$CORE_TAR"
 				exit 1
 			fi
-			rm -rf /tmp/sb_core_extract && mkdir -p /tmp/sb_core_extract
-			tar -xzf "$CORE_TAR" -C /tmp/sb_core_extract
-			BIN_PATH="$(find /tmp/sb_core_extract -name sing-box -type f | head -n 1)"
-			if [ -n "$BIN_PATH" ]; then
-				cp "$BIN_PATH" /usr/bin/sing-box
-				chmod +x /usr/bin/sing-box
-				echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box (SHA256 verified)"
+			rm -rf "$CORE_EXTRACT" && mkdir -p "$CORE_EXTRACT"
+			tar -xzf "$CORE_TAR" -C "$CORE_EXTRACT"
+			BIN_PATH="$(find "$CORE_EXTRACT" -name sing-box -type f | head -n 1)"
+			if [ -n "$BIN_PATH" ] && chmod +x "$BIN_PATH" && "$BIN_PATH" version >/dev/null 2>&1; then
+				cp "$BIN_PATH" /usr/bin/sing-box.new
+				chmod 755 /usr/bin/sing-box.new
+				mv -f /usr/bin/sing-box.new /usr/bin/sing-box
+				echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box (SHA256 verified, atomic swap)"
+			else
+				echo "[ERROR] Extracted sing-box binary is invalid or incompatible with this CPU." >&2
+				exit 1
 			fi
-			rm -rf "$CORE_TAR" /tmp/sb_core_extract
+			rm -rf "$CORE_TAR" "$CORE_EXTRACT"
 		else
 			echo "[WARN] GitHub download failed; falling back to OpenWrt feed sing-box..."
 			apk add sing-box 2>/dev/null || true
@@ -210,9 +302,16 @@ if [ -n "$LOCAL_TAR" ]; then
 	echo "==> Installing from local archive: $LOCAL_TAR"
 	cp "$LOCAL_TAR" "$TMP_DIR/luci-app-singbox.tar.gz"
 else
-	TAR_URL="https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/luci-app-singbox.tar.gz"
+	CACHE_BUST="$(date +%s 2>/dev/null || echo 1)"
+	REL_TAR_URL="https://github.com/drostamani/Luci-app-Singbox/releases/download/v${APP_VER}/luci-app-singbox.tar.gz"
+	RAW_TAR_URL="https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/luci-app-singbox.tar.gz?t=${CACHE_BUST}"
 	echo "==> Fetching luci-app-singbox package from GitHub..."
-	curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL"
+	(curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$REL_TAR_URL" || \
+	 curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$REL_TAR_URL" || \
+	 wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$REL_TAR_URL" || \
+	 curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$RAW_TAR_URL" || \
+	 curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$RAW_TAR_URL" || \
+	 wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$RAW_TAR_URL")
 fi
 
 cd "$TMP_DIR"

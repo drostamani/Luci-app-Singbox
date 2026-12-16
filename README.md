@@ -40,13 +40,13 @@
 از طریق SSH وارد ترمینال روتر خود شوید و دستور زیر را اجرا نمایید:
 
 ```bash
-wget -O /tmp/sb-install.sh https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/install.sh && sh /tmp/sb-install.sh
+rm -f /tmp/sb-install.sh && wget -O /tmp/sb-install.sh "https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/install.sh?t=$(date +%s)" && sh /tmp/sb-install.sh
 ```
 
 یا با `curl`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/install.sh | sh
+curl -fsSL "https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/install.sh?t=$(date +%s)" | sh
 ```
 
 > **نکته برای OpenWrt 25.12.6:** اسکریپت نصب به صورت خودکار پکیج منیجر جدید `apk` را شناسایی کرده و پیش‌نیازهای nftables و هسته سینگ‌باکس متناسب با معماری پردازنده شما (x86_64, aarch64, armv7, mips) را به صورت خودکار دانلود و فعال می‌نماید.
