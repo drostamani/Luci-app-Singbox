@@ -83,18 +83,22 @@ case "$RAW_ARCH" in
 	*) SB_ARCH="" ;;
 esac
 
-# 3. Check existing Sing-box version (require >= 1.14.7 for latest QUIC/rule optimizations)
+# 3. Resolve latest Sing-box version and check existing installation
+LATEST_SB_VER="$( (curl -fsSL --max-time 15 -H 'User-Agent: singbox-installer' "https://api.github.com/repos/SagerNet/sing-box/releases/latest" || curl -fsSL -4 --max-time 15 -H 'User-Agent: singbox-installer' "https://api.github.com/repos/SagerNet/sing-box/releases/latest") 2>/dev/null | jsonfilter -e '@.tag_name' 2>/dev/null | sed 's/^v//' )"
+[ -n "$LATEST_SB_VER" ] && SB_VER="$LATEST_SB_VER"
+SB_NUM="$(echo "$SB_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
+
 NEED_CORE=0
 if ! command -v sing-box >/dev/null 2>&1 && [ ! -f /usr/bin/sing-box ]; then
 	NEED_CORE=1
 else
 	CUR_VER="$(/usr/bin/sing-box version 2>/dev/null | awk 'NR==1{print $3}')"
 	CUR_NUM="$(echo "$CUR_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
-	if [ -z "$CUR_NUM" ] || [ "$CUR_NUM" -lt 11407 ]; then
-		echo "==> Existing Sing-box (${CUR_VER:-unknown}) is older than 1.14.7; upgrading to v${SB_VER}..."
+	if [ -z "$CUR_NUM" ] || [ "$CUR_NUM" -lt "${SB_NUM:-11408}" ]; then
+		echo "==> Existing Sing-box (${CUR_VER:-unknown}) is older than v${SB_VER}; upgrading..."
 		NEED_CORE=1
 	else
-		echo "==> Found compatible Sing-box v${CUR_VER} at /usr/bin/sing-box"
+		echo "==> Found up-to-date Sing-box v${CUR_VER} at /usr/bin/sing-box"
 	fi
 fi
 
