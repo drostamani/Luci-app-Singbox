@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require rpc';
+'require request';
 'require ui';
 
 // Inject CSS automatically if not already present in DOM
@@ -206,13 +207,6 @@ const callActivateProfile = rpc.declare({
 	expect: {}
 });
 
-const callRunSpeedTest = rpc.declare({
-	object: 'luci.sbclient',
-	method: 'run_speed_test',
-	params: ['route_type', 'streams', 'target'],
-	expect: {}
-});
-
 const callDeleteProfile = rpc.declare({
 	object: 'luci.sbclient',
 	method: 'delete_profile',
@@ -282,9 +276,58 @@ return baseclass.extend({
 	getConnections: callGetConnections,
 	closeConnection: callCloseConnection,
 	activateProfile: callActivateProfile,
-	runSpeedTest: callRunSpeedTest,
+	runSpeedTest: function(route_type, streams, target) {
+		const payload = {
+			jsonrpc: '2.0',
+			id: Date.now(),
+			method: 'call',
+			params: [
+				rpc.getSessionID(),
+				'luci.sbclient',
+				'run_speed_test',
+				{
+					route_type: route_type,
+					streams: streams,
+					target: target
+				}
+			]
+		};
+		return request.post(rpc.getBaseURL(), JSON.stringify(payload), {
+			timeout: 60000,
+			headers: { 'Content-Type': 'application/json' }
+		}).then(function(res) {
+			const data = res.json();
+			if (data && data.error) {
+				throw new Error(data.error.message || _('RPC call failed'));
+			}
+			if (data && Array.isArray(data.result) && data.result[0] === 0) {
+				return data.result[1] || {};
+			}
+			const code = (data && Array.isArray(data.result)) ? data.result[0] : 'unknown';
+			throw new Error(_('Speed test RPC error (code: ') + code + ')');
+		});
+	},
 	saveProfile: callSaveProfile,
 	deleteProfile: callDeleteProfile,
+
+	isValidHostInput: function(raw, allowPort) {
+		if (typeof raw !== 'string') return false;
+		let v = raw.trim();
+		if (!v || v.length > 260) return false;
+		v = v.replace(/^[a-zA-Z]+:\/\//, '').replace(/\/.*$/, '').trim();
+		if (!v || v.charAt(0) === '-') return false;
+		if (/[\s;'"`\\$|&<>(){}]/.test(v)) return false;
+		if (allowPort) {
+			if (/^\[[0-9a-fA-F:]+\](:[0-9]{1,5})?$/.test(v)) return true;
+			if (/^[^:\[\]]+:[0-9]{1,5}$/.test(v)) {
+				const parts = v.split(':');
+				const p = parseInt(parts[1], 10);
+				return p >= 1 && p <= 65535 && /^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(parts[0]) && parts[0].indexOf('..') < 0;
+			}
+		}
+		if (/^\[?[0-9a-fA-F:]+\]?$/.test(v) && v.indexOf(':') >= 0) return true;
+		return /^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(v) && v.indexOf('..') < 0 && v.charAt(v.length - 1) !== '-';
+	},
 
 	renderMobileDock: function(activeSlug) {
 		const tabs = [
@@ -292,16 +335,19 @@ return baseclass.extend({
 			{ slug: 'nodes', icon: '🌐', label: _('Nodes') },
 			{ slug: 'profiles', icon: '📁', label: _('Profiles') },
 			{ slug: 'tools', icon: '🛠️', label: _('Tools') },
-			{ slug: 'logs', icon: '📡', label: _('Activity') },
-			{ slug: 'update', icon: '⚙️', label: _('System') }
+			{ slug: 'update', icon: '⚙️', label: _('System') },
+			{ slug: 'logs', icon: '📡', label: _('Activity') }
 		];
-		return E('div', { class: 'sb-mobile-dock' }, tabs.map(function(t) {
+		return E('nav', { class: 'sb-mobile-dock', 'aria-label': _('Sing-box Navigation') }, tabs.map(function(t) {
 			const isActive = (t.slug === activeSlug);
-			return E('a', {
+			const attrs = {
 				class: 'sb-dock-item' + (isActive ? ' sb-dock-active' : ''),
-				href: L.url('admin/services/singbox/' + t.slug)
-			}, [
-				E('span', { class: 'sb-dock-icon' }, t.icon),
+				href: L.url('admin/services/singbox/' + t.slug),
+				'aria-label': t.label
+			};
+			if (isActive) attrs['aria-current'] = 'page';
+			return E('a', attrs, [
+				E('span', { class: 'sb-dock-icon', 'aria-hidden': 'true' }, t.icon),
 				E('span', { class: 'sb-dock-label' }, t.label)
 			]);
 		}));

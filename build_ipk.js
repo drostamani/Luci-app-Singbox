@@ -44,7 +44,7 @@ const postinstContent = `#!/bin/sh
 [ -n "$IPKG_INSTROOT" ] || {
 	chmod 755 /etc/init.d/singbox /usr/bin/singbox-ctl /usr/share/singbox/firewall.include /etc/uci-defaults/99_singbox /etc/hotplug.d/iface/30-singbox /usr/share/rpcd/ucode/luci.sbclient 2>/dev/null || true
 	chmod 644 /etc/sysctl.d/99-singbox.conf 2>/dev/null || true
-	rm -f /www/luci-static/resources/view/singbox/routing.js /www/luci-static/resources/view/singbox/dns.js /www/luci-static/resources/view/singbox/settings.js /www/luci-static/resources/singbox/subsform.js 2>/dev/null || true
+	rm -f /www/luci-static/resources/view/singbox/routing.js /www/luci-static/resources/view/singbox/dns.js /www/luci-static/resources/view/singbox/settings.js /www/luci-static/resources/singbox/subsform.js /usr/share/rpcd/acl.d/luci.sbclient.json /usr/share/ucode/singbox/hysteria.uc /usr/share/ucode/singbox/xray.uc /usr/share/ucode/singbox/awg.uc 2>/dev/null || true
 	if [ -z "$(uci -q get singbox.main.disable_fakeip)" ]; then
 		uci -q set singbox.main.disable_fakeip='1' && uci commit singbox || true
 		/etc/init.d/singbox stop >/dev/null 2>&1 || true

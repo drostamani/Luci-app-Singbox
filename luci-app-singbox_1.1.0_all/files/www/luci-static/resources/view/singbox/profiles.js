@@ -19,7 +19,9 @@ return view.extend({
 		function reloadProfilesList() {
 			return Promise.all([sb.getProfiles(), sb.getNodes()]).then(function(fresh) {
 				renderProfilesList(fresh[0] || [], fresh[1] || []);
-			}).catch(function() {});
+			}).catch(function(err) {
+				ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to refresh profiles.')));
+			});
 		}
 
 		function routeLabel(routeVal) {
@@ -605,7 +607,7 @@ return view.extend({
 					E('div', { class: 'sb-stats-grid' }, [
 						E('div', { class: 'sb-stat-pill' }, [
 							E('span', { class: 'sb-stat-label' }, _('Nodes Count')),
-							E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, String(prof.node_count || nodes.length || 0))
+							E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, String(prof.node_count || (prof.active ? nodes.length : 0) || 0))
 						]),
 						E('div', { class: 'sb-stat-pill' }, [
 							E('span', { class: 'sb-stat-label' }, _('Last Updated')),

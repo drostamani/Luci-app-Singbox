@@ -12,6 +12,7 @@ return view.extend({
 		// 1. Live Bandwidth & Speed Test Card
 		const speedRouteSelect = E('select', {
 			class: 'cbi-input-select sb-large-input',
+			'aria-label': _('Speed test route'),
 			style: 'max-width: 240px; font-size: 14px;'
 		}, [
 			E('option', { value: 'proxy' }, '🚀 ' + _('Proxy Tunnel (:2080)')),
@@ -20,6 +21,7 @@ return view.extend({
 
 		const speedStreamsSelect = E('select', {
 			class: 'cbi-input-select sb-large-input',
+			'aria-label': _('Speed test streams'),
 			style: 'max-width: 210px; font-size: 14px;'
 		}, [
 			E('option', { value: '4' }, '⚡ ' + _('4 Streams (Max Throughput)')),
@@ -28,6 +30,7 @@ return view.extend({
 
 		const speedTargetSelect = E('select', {
 			class: 'cbi-input-select sb-large-input',
+			'aria-label': _('Speed test target'),
 			style: 'max-width: 230px; font-size: 14px;'
 		}, [
 			E('option', { value: 'cachefly' }, 'Cachefly Global CDN'),
@@ -103,6 +106,7 @@ return view.extend({
 		const pingTarget = E('input', {
 			type: 'text',
 			class: 'cbi-input-text sb-large-input',
+			'aria-label': _('Target host or IP'),
 			value: 'google.com',
 			placeholder: 'google.com, youtube.com, 1.1.1.1:443',
 			style: 'max-width: 340px; font-size: 14px;'
@@ -117,6 +121,10 @@ return view.extend({
 			style: 'min-height: 46px; font-size: 15px;',
 			click: function() {
 				const host = pingTarget.value.trim() || 'google.com';
+				if (!sb.isValidHostInput(host, true)) {
+					pingOutput.textContent = 'ERROR: ' + _('Invalid host or IP address.');
+					return;
+				}
 				pingBtn.disabled = true;
 				pingOutput.textContent = _('Testing reachability for ') + host + '...';
 
@@ -227,6 +235,7 @@ return view.extend({
 		const dnsTargetInput = E('input', {
 			type: 'text',
 			class: 'cbi-input-text sb-large-input',
+			'aria-label': _('Domain to resolve'),
 			value: 'google.com',
 			placeholder: _('Domain e.g. google.com, varzesh3.com'),
 			style: 'max-width: 320px; font-size: 14px;'
@@ -234,6 +243,7 @@ return view.extend({
 
 		const dnsServerSelect = E('select', {
 			class: 'cbi-input-select sb-large-input',
+			'aria-label': _('DNS resolver server'),
 			style: 'max-width: 320px; font-size: 14px;'
 		}, [
 			E('option', { value: 'singbox' }, _('Sing-box Split-DNS (127.0.0.1:6450) [Recommended]')),
@@ -248,6 +258,13 @@ return view.extend({
 			style: 'min-height: 46px; font-size: 15px;',
 			click: function() {
 				const domain = dnsTargetInput.value.trim() || 'google.com';
+				if (!sb.isValidHostInput(domain, false)) {
+					dnsResultBox.innerHTML = '';
+					dnsResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #ef4444; color: #ef4444;' }, [
+						E('p', { style: 'margin: 0; font-weight: 600;' }, _('Invalid domain or IP address.'))
+					]));
+					return;
+				}
 				const srvType = dnsServerSelect.value;
 				runDnsTestBtn.disabled = true;
 				runDnsTestBtn.textContent = _('Resolving DNS...');
@@ -354,6 +371,7 @@ return view.extend({
 		// 5. STUN NAT Type Test Card (NAT / STUN Sub-tab)
 		const natRouteSelect = E('select', {
 			class: 'cbi-input-select sb-large-input',
+			'aria-label': _('STUN route'),
 			style: 'max-width: 260px; font-size: 14px;'
 		}, [
 			E('option', { value: 'proxy' }, '🚀 ' + _('Proxy Tunnel (Egress IP)')),
@@ -362,6 +380,7 @@ return view.extend({
 
 		const stunServerSelect = E('select', {
 			class: 'cbi-input-select sb-large-input',
+			'aria-label': _('STUN server'),
 			style: 'max-width: 380px; font-size: 14px;'
 		}, [
 			E('option', { value: 'stun.miwifi.com:3478' }, 'Xiaomi Global (Full Cone RFC 3489 - Fast)'),
@@ -376,6 +395,13 @@ return view.extend({
 			style: 'min-height: 46px; font-size: 15px;',
 			click: function() {
 				const server = stunServerSelect.value;
+				if (!sb.isValidHostInput(server, true)) {
+					natResultBox.innerHTML = '';
+					natResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #ef4444; color: #ef4444;' }, [
+						E('p', { style: 'margin: 0; font-weight: 600;' }, _('Invalid STUN server address.'))
+					]));
+					return;
+				}
 				const routeType = natRouteSelect.value;
 				runNatBtn.disabled = true;
 				runNatBtn.textContent = _('Testing STUN / NAT Type...');

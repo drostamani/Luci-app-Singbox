@@ -290,6 +290,8 @@ return view.extend({
 
 		// 4. Switch Node Action Logic
 		let isSwitching = false;
+		let prevNodeValue = 'auto';
+		let prevProfileValue = '';
 		const switchStatusSpan = E('span', {
 			id: 'sb-switch-status',
 			style: 'font-size: 14px; font-weight: 600; color: #10b981; display: inline-flex; align-items: center; gap: 6px;'
@@ -306,6 +308,15 @@ return view.extend({
 
 			sb.selectNode(selectedTag).then(function(res) {
 				isSwitching = false;
+				if (!res || res.success === false) {
+					nodeSelect.value = prevNodeValue;
+					const errMsg = (res && res.error) ? res.error : _('Failed to switch node.');
+					switchStatusSpan.style.color = '#ef4444';
+					switchStatusSpan.textContent = '✗ ' + errMsg;
+					ui.addNotification(null, E('p', {}, errMsg));
+					return;
+				}
+				prevNodeValue = selectedTag;
 				const activeTag = (res && res.current_node) ? res.current_node : selectedTag;
 				const nodeBadge = document.getElementById('sb-active-node-badge');
 				if (nodeBadge) {
@@ -322,6 +333,7 @@ return view.extend({
 				ui.addNotification(null, E('p', {}, '✓ ' + _('Active node changed to: ') + activeTag), 'info');
 			}).catch(function(e) {
 				isSwitching = false;
+				nodeSelect.value = prevNodeValue;
 				switchStatusSpan.style.color = '#ef4444';
 				switchStatusSpan.textContent = '✗ ' + (e.message || e);
 				ui.addNotification(null, E('p', {}, e.message || e));
@@ -338,13 +350,16 @@ return view.extend({
 				ui.showModal(_('Switching Profile...'), [E('p', { class: 'spinning' }, _('Activating selected profile, resetting DNS & restarting tunnel...'))]);
 				sb.activateProfile(chosenId).then(function(res) {
 					if (res && res.success) {
+						prevProfileValue = chosenId;
 						ui.addNotification(null, E('p', {}, '✓ ' + _('Profile switched to: ') + (res.name || chosenId) + ' (' + (res.count || 0) + ' ' + _('nodes') + ')'), 'info');
 						refreshDashboard().then(ui.hideModal);
 					} else {
+						profileSelect.value = prevProfileValue;
 						ui.hideModal();
 						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to switch profile.')));
 					}
 				}).catch(function(err) {
+					profileSelect.value = prevProfileValue;
 					ui.hideModal();
 					ui.addNotification(null, E('p', {}, err.message || err));
 				});
@@ -378,6 +393,7 @@ return view.extend({
 					profileSelect.appendChild(opt);
 				});
 			}
+			prevProfileValue = profileSelect.value || '';
 
 			const rawCurNode = (curFeat && curFeat.current_node) ? curFeat.current_node : 'auto';
 			const nodeList = curNodes || [];
@@ -397,6 +413,7 @@ return view.extend({
 					nodeSelect.appendChild(opt);
 				}
 			});
+			prevNodeValue = nodeSelect.value || 'auto';
 		}
 
 		function refreshDashboard() {

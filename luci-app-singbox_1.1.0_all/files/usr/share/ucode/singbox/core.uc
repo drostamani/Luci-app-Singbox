@@ -373,9 +373,9 @@ function direct_cmd(inner_sh) {
 function resolve_wan_ip(host) {
 	let h = replace(trim('' + (host || '')), /^\[|\]$/g, '');
 	if (length(h) === 0 || match(h, /^[0-9.]+$/) || index(h, ':') >= 0) return '';
-	if (!match(h, /^[A-Za-z0-9.\-]+$/)) return '';
+	if (!util.is_safe_host(h)) return '';
 	let wan_dns = detect_wan_dns();
-	let out = util.exec_cmd(direct_cmd("nslookup '" + h + "' '" + replace(wan_dns, /'/g, "'\\''") + "' 2>/dev/null"));
+	let out = util.exec_cmd(direct_cmd("nslookup '" + util.sh_escape(h) + "' '" + util.sh_escape(wan_dns) + "' 2>/dev/null"));
 	let lines = split(out || '', '\n');
 	for (let line in lines) {
 		let m = match(trim(line), /^Address:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$/);
@@ -872,7 +872,7 @@ export function get_core_info() {
 	let ver = trim(util.exec_cmd('/usr/bin/sing-box version 2>/dev/null | head -n 1'));
 	let arch = trim(util.exec_cmd('uname -m'));
 	let os_ver = trim(util.exec_cmd('. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION"'));
-	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.0');
+	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.1.0');
 	let mem_raw = util.read_file('/proc/meminfo') || '';
 	let mem_total_mb = 0;
 	let mem_avail_mb = 0;
@@ -1154,7 +1154,7 @@ export function upgrade_core(target_tag) {
 		"  rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
 		"  write_state error verify \"$TAG\" false '' 'SHA256 checksum verification failed'\n" +
 		"  exit 1\n" +
-		"fi\n" + +
+		"fi\n" +
 		"if ! tar -xzf /tmp/sb_upgrade/sing-box.tar.gz -C /tmp/sb_upgrade; then\n" +
 		"  rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
 		"  write_state error extract \"$TAG\" false '' 'Corrupt archive or insufficient /tmp space'\n" +
@@ -1227,27 +1227,30 @@ export function clear_cache() {
 };
 
 export function test_nat(server, route_type) {
-	let target = replace(trim('' + (server || 'stun.miwifi.com:3478')), /[^A-Za-z0-9.\-:\[\]]/g, '');
-	if (length(target) === 0) target = 'stun.miwifi.com:3478';
-	let mode = route_type || 'proxy';
+	let raw_server = trim('' + (server || ''));
+	let target = (length(raw_server) > 0) ? raw_server : 'stun.miwifi.com:3478';
+	let mode = (route_type === 'direct') ? 'direct' : 'proxy';
+	if (!util.is_safe_host_port(target)) {
+		return { success: false, server: target, route_type: mode, error: 'Invalid STUN server address' };
+	}
 
 	let cmd = '';
 	if (mode === 'proxy') {
 		let proxy_conf = '{"outbounds":[{"type":"socks","tag":"proxy","server":"127.0.0.1","server_port":2080}]}';
 		util.write_file('/tmp/stun_proxy.json', proxy_conf);
-		cmd = '/usr/bin/sing-box tools stun -c /tmp/stun_proxy.json -o proxy -s ' + target + ' 2>&1';
+		cmd = "/usr/bin/sing-box tools stun -c /tmp/stun_proxy.json -o proxy --server='" + util.sh_escape(target) + "' 2>&1";
 	} else {
 		let stun_target = target;
 		let mp = match(stun_target, /^([^:\[\]]+):([0-9]+)$/);
 		let stun_host = (mp && length(mp) > 2) ? mp[1] : stun_target;
 		let stun_ip = resolve_wan_ip(stun_host);
-		if (length(stun_ip) > 0) {
+		if (length(stun_ip) > 0 && util.is_safe_host(stun_ip)) {
 			stun_target = (mp && length(mp) > 2) ? (stun_ip + ':' + mp[2]) : stun_ip;
 		}
 		let direct_conf = '{"outbounds":[{"type":"direct","tag":"direct"}]}';
 		util.write_file('/tmp/stun_direct.json', direct_conf);
 		util.exec_cmd('chmod 644 /tmp/stun_direct.json 2>/dev/null || true');
-		cmd = direct_cmd('/usr/bin/sing-box tools stun -c /tmp/stun_direct.json -o direct -s ' + stun_target + ' 2>&1');
+		cmd = direct_cmd("/usr/bin/sing-box tools stun -c /tmp/stun_direct.json -o direct --server='" + util.sh_escape(stun_target) + "' 2>&1");
 	}
 	let out = util.exec_cmd(cmd);
 	if (!out) return { success: false, error: 'No output from stun client' };
@@ -2198,8 +2201,8 @@ export function test_node_latency(tag, server, port) {
 			}
 		}
 		host = replace(host, /^\[|\]$/g, '');
-		if (length(host) === 0 || !match(host, /^[A-Za-z0-9.\-:]+$/)) {
-			return { tag: tag, host: host, delay: -1, success: false };
+		if (!util.is_safe_host(host)) {
+			return { tag: tag, host: host, delay: -1, success: false, error: 'Invalid host or IP address' };
 		}
 
 		let url_host = (index(host, ':') >= 0) ? ('[' + host + ']') : host;
@@ -2261,7 +2264,7 @@ export function test_node_latency(tag, server, port) {
 		}
 
 		// 2. Fallback to Direct WAN (skip if host resolves to FakeIP 198.18.0.0/15 while proxy already failed)
-		let ping_out = util.exec_cmd("sh -c 'ping -c 1 -W 2 \"$1\" 2>&1' -- '" + replace(host, /'/g, "'\\''") + "'");
+		let ping_out = util.exec_cmd("sh -c 'ping -c 1 -W 2 -- \"$1\" 2>&1' -- '" + util.sh_escape(host) + "'");
 		let is_fakeip = (ping_out && (index(ping_out, '(198.18.') >= 0 || index(ping_out, '(198.19.') >= 0));
 		if (ping_out && !is_fakeip) {
 			let pm = match(ping_out, /time=([0-9\.]+)\s*ms/);
@@ -2320,9 +2323,9 @@ export function test_node_latency(tag, server, port) {
 	// Method 2: Fallback to direct ICMP ping if server is available (if nobody ICMP socket is restricted, fall through to TCP)
 	if (server) {
 		let clean_srv = replace(trim('' + server), /^\[|\]$/g, '');
-		if (length(clean_srv) > 0 && match(clean_srv, /^[A-Za-z0-9.\-:]+$/)) {
+		if (util.is_safe_host(clean_srv)) {
 			let ping_bin = (index(clean_srv, ':') >= 0) ? 'ping -6' : 'ping';
-			let ping_cmd = direct_cmd(ping_bin + " -c 1 -W 2 '" + util.sh_escape(clean_srv) + "' 2>&1") + " || true";
+			let ping_cmd = direct_cmd(ping_bin + " -c 1 -W 2 -- '" + util.sh_escape(clean_srv) + "' 2>&1") + " || true";
 			let ping_out = util.exec_cmd(ping_cmd);
 			if (ping_out && index(ping_out, '(198.18.') < 0 && index(ping_out, '(198.19.') < 0) {
 				let pm = match(ping_out, /time=([0-9\.]+)\s*ms/);
@@ -2355,6 +2358,18 @@ export function test_dns(domain, server_type) {
 	target_domain = replace(target_domain, /:[0-9]+$/, '');
 	target_domain = trim(target_domain);
 	if (length(target_domain) === 0) target_domain = 'google.com';
+	if (!util.is_safe_host(target_domain)) {
+		return {
+			success: false,
+			domain: target_domain,
+			server: '',
+			latency: 0,
+			ips: [],
+			route_type: 'remote',
+			error: 'Invalid domain or IP address',
+			raw: ''
+		};
+	}
 
 	let port = '6450';
 	let ip_server = '127.0.0.1';
@@ -2370,7 +2385,7 @@ export function test_dns(domain, server_type) {
 		server_label = 'Direct WAN Gateway (' + ip_server + ':53)';
 	}
 
-	let raw_ns = "nslookup -port=" + port + " '" + replace(target_domain, /'/g, "'\\''") + "' " + ip_server;
+	let raw_ns = "nslookup -port=" + port + " '" + util.sh_escape(target_domain) + "' " + ip_server;
 	let cmd = (server_type === 'wan' || server_type === 'direct') ? direct_cmd(raw_ns) : raw_ns;
 	let t0_ms = now_ms();
 	let out = util.exec_cmd(cmd);

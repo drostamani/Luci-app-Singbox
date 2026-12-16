@@ -114,3 +114,39 @@ export function is_safe_port(p) {
 export function sh_escape(s) {
 	return replace('' + (s || ''), /'/g, "'\\''");
 };
+
+export function is_safe_host(s) {
+	if (!s || type(s) !== 'string') return false;
+	let v = trim(s);
+	if (length(v) === 0 || length(v) > 253) return false;
+	if (substr(v, 0, 1) === '-') return false;
+	if (substr(v, 0, 1) === '[' && substr(v, length(v) - 1, 1) === ']') {
+		v = substr(v, 1, length(v) - 2);
+		if (length(v) === 0) return false;
+	}
+	if (index(v, ':') >= 0) {
+		return !!match(v, /^[0-9a-fA-F:]+$/) && index(v, '::') >= 0 || !!match(v, /^[0-9a-fA-F]+(:[0-9a-fA-F]+){2,7}$/);
+	}
+	if (index(v, '..') >= 0 || substr(v, length(v) - 1, 1) === '-') return false;
+	return !!match(v, /^[A-Za-z0-9][A-Za-z0-9.\-]*$/);
+};
+
+export function is_safe_host_port(s) {
+	if (!s || type(s) !== 'string') return false;
+	let v = trim(s);
+	if (length(v) === 0 || length(v) > 260) return false;
+	if (substr(v, 0, 1) === '-') return false;
+	let mv6p = match(v, /^\[([0-9a-fA-F:]+)\]:([0-9]+)$/);
+	if (mv6p && length(mv6p) > 2) {
+		return is_safe_host(mv6p[1]) && is_safe_port(mv6p[2]);
+	}
+	let mv6 = match(v, /^\[([0-9a-fA-F:]+)\]$/);
+	if (mv6 && length(mv6) > 1) {
+		return is_safe_host(mv6[1]);
+	}
+	let mhp = match(v, /^([^:\[\]]+):([0-9]+)$/);
+	if (mhp && length(mhp) > 2) {
+		return is_safe_host(mhp[1]) && is_safe_port(mhp[2]);
+	}
+	return is_safe_host(v);
+};

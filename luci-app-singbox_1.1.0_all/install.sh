@@ -10,7 +10,7 @@ if [ -f /etc/config/singbox ]; then
 	IS_FRESH_INSTALL=0
 fi
 cp -r "$DIR/files/"* /
-rm -f /www/luci-static/resources/view/singbox/routing.js /www/luci-static/resources/view/singbox/dns.js /www/luci-static/resources/view/singbox/settings.js /www/luci-static/resources/singbox/subsform.js 2>/dev/null || true
+rm -f /www/luci-static/resources/view/singbox/routing.js /www/luci-static/resources/view/singbox/dns.js /www/luci-static/resources/view/singbox/settings.js /www/luci-static/resources/singbox/subsform.js /usr/share/rpcd/acl.d/luci.sbclient.json /usr/share/ucode/singbox/hysteria.uc /usr/share/ucode/singbox/xray.uc /usr/share/ucode/singbox/awg.uc 2>/dev/null || true
 if [ -f /tmp/singbox.uci.bak ]; then
 	cp /tmp/singbox.uci.bak /etc/config/singbox
 	rm -f /tmp/singbox.uci.bak

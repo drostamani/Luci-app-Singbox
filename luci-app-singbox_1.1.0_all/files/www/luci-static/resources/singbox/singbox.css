@@ -699,3 +699,14 @@
     font-size: 15px;
   }
 }
+
+.sb-power-btn:focus-visible,
+.sb-restart-btn:focus-visible,
+.sb-touch-btn:focus-visible,
+.sb-chip-toggle:focus-visible,
+.sb-subtab-btn:focus-visible,
+.sb-dock-item:focus-visible,
+.sb-large-input:focus-visible {
+  outline: 2px solid var(--sb-primary);
+  outline-offset: 2px;
+}

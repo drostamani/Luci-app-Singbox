@@ -272,13 +272,22 @@ return view.extend({
 				clearCacheBtn.textContent = _('Clearing DNS & Network Caches...');
 				cacheResultBox.innerHTML = '';
 
-				sb.clearCache().then(function() {
+				sb.clearCache().then(function(res) {
 					clearCacheBtn.disabled = false;
 					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Caches Now');
-					cacheResultBox.appendChild(E('div', {
-						class: 'sb-stat-pill',
-						style: 'border-left: 4px solid #10b981; color: #10b981; background: rgba(16, 185, 129, 0.1);'
-					}, '✓ ' + _('Dnsmasq DNS cache, Sing-box cache, sockets & conntrack table flushed.')));
+					if (res && res.success) {
+						cacheResultBox.appendChild(E('div', {
+							class: 'sb-stat-pill',
+							style: 'border-left: 4px solid #10b981; color: #10b981; background: rgba(16, 185, 129, 0.1);'
+						}, '✓ ' + _('Dnsmasq DNS cache, Sing-box cache, sockets & conntrack table flushed.')));
+					} else {
+						const errMsg = (res && res.error) ? res.error : _('Failed to clear caches.');
+						cacheResultBox.appendChild(E('div', {
+							class: 'sb-stat-pill',
+							style: 'border-left: 4px solid #ef4444; color: #ef4444;'
+						}, '✗ ' + errMsg));
+						ui.addNotification(null, E('p', {}, errMsg));
+					}
 				}).catch(function(err) {
 					clearCacheBtn.disabled = false;
 					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Caches Now');
@@ -346,26 +355,53 @@ return view.extend({
 									]));
 								}
 
+								let pollCount = 0;
+								let errCount = 0;
+								let idleCount = 0;
+								const MAX_POLLS = 80;
+								const MAX_ERRORS = 6;
+								const MAX_IDLE = 4;
+
 								function pollUpgradeProgress() {
+									if (pollCount >= MAX_POLLS) {
+										ui.hideModal();
+										ui.addNotification(null, E('p', {}, _('Upgrade status polling timed out. Check router logs or refresh the page.')));
+										return;
+									}
+									pollCount++;
 									window.setTimeout(function() {
 										sb.getUpgradeStatus().then(function(st) {
-											if (!st || st.state === 'running') {
+											errCount = 0;
+											if (st && st.state === 'running') {
+												idleCount = 0;
 												const stepMap = {
 													downloading: _('Downloading binary archive (using active proxy / mirror fallback)...'),
 													verifying: _('Extracting archive & verifying config compatibility...'),
 													restarting: _('Swapping binary & restarting Sing-box service...')
 												};
-												statusLine.textContent = stepMap[st && st.step] || _('Upgrading in background...');
+												statusLine.textContent = stepMap[st.step] || _('Upgrading in background...');
 												pollUpgradeProgress();
-											} else if (st.state === 'done' && st.success) {
+											} else if (st && st.state === 'done' && st.success) {
 												finishUpgrade(st.new_version || res.latest_version);
-											} else if (st.state === 'error') {
+											} else if (st && st.state === 'error') {
 												ui.hideModal();
 												ui.addNotification(null, E('p', {}, st.error || _('Upgrade failed.')));
 											} else {
+												idleCount++;
+												if (idleCount >= MAX_IDLE) {
+													ui.hideModal();
+													ui.addNotification(null, E('p', {}, _('Upgrade worker did not report progress. Check router logs.')));
+													return;
+												}
 												pollUpgradeProgress();
 											}
-										}).catch(function() {
+										}).catch(function(err) {
+											errCount++;
+											if (errCount >= MAX_ERRORS) {
+												ui.hideModal();
+												ui.addNotification(null, E('p', {}, _('Lost connection while checking upgrade status: ') + (err && err.message ? err.message : err)));
+												return;
+											}
 											pollUpgradeProgress();
 										});
 									}, 1500);
@@ -420,7 +456,7 @@ return view.extend({
 		const hardwareGrid = E('div', { class: 'sb-stats-grid', style: 'margin-top: 0; margin-bottom: 16px;' }, [
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('LuCI App Version')),
-				E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.0')
+				E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.1.0')
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('CPU Architecture')),

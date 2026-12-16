@@ -61,7 +61,7 @@ return view.extend({
 					active++;
 					const el = document.getElementById('ping-tag-' + item.index);
 					const cardEl = document.getElementById('node-card-' + item.index);
-					sb.testLatency(item.node.tag, item.node.server, item.node.server_port).then(function(res) {
+					sb.testLatency(item.node.tag, item.node.server, parseInt(item.node.server_port, 10) || 0).then(function(res) {
 						applyPingResult(cardEl, el, res);
 					}).catch(function() {
 						applyPingResult(cardEl, el, null);
@@ -112,6 +112,7 @@ return view.extend({
 		const searchInput = E('input', {
 			type: 'text',
 			class: 'cbi-input-text sb-large-input',
+			'aria-label': _('Filter nodes'),
 			placeholder: _('🔍 Filter nodes by name, country, or protocol...'),
 			style: 'max-width: 340px; font-size: 14px;'
 		});
@@ -189,7 +190,7 @@ return view.extend({
 						const cardEl = document.getElementById('node-card-' + index);
 						pingBadge.textContent = _('Testing...');
 						pingBadge.className = 'sb-ping-badge';
-						sb.testLatency(node.tag, node.server, node.server_port).then(function(res) {
+						sb.testLatency(node.tag, node.server, parseInt(node.server_port, 10) || 0).then(function(res) {
 							applyPingResult(cardEl, pingBadge, res);
 						}).catch(function() {
 							pingBadge.textContent = _('Error');
@@ -206,6 +207,10 @@ return view.extend({
 						ui.showModal(_('Switching...'), [E('p', { class: 'spinning' }, _('Activating node: ') + node.tag)]);
 						sb.selectNode(node.tag).then(function(res) {
 							ui.hideModal();
+							if (!res || res.success === false) {
+								ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to switch node.')));
+								return;
+							}
 							const activeTag = (res && res.current_node) ? res.current_node : node.tag;
 							grid.querySelectorAll('.sb-node-card').forEach(function(c) {
 								c.classList.remove('sb-node-active');

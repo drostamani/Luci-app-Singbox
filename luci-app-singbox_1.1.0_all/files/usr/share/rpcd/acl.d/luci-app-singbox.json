@@ -7,7 +7,6 @@
           "status",
           "get_nodes",
           "get_logs",
-          "test_latency",
           "get_features",
           "get_core_info",
           "check_core_update",
@@ -15,9 +14,6 @@
           "get_profiles",
           "get_profile_content",
           "get_connections",
-          "test_nat",
-          "test_dns",
-          "run_speed_test",
           "get_egress_info",
           "get_dns_settings"
         ]
@@ -44,12 +40,13 @@
           "save_core_settings",
           "save_dns_settings",
           "toggle_log",
-          "close_connection"
+          "close_connection",
+          "test_latency",
+          "test_nat",
+          "test_dns",
+          "run_speed_test"
         ]
-      },
-      "uci": [
-        "singbox"
-      ]
+      }
     }
   }
 }

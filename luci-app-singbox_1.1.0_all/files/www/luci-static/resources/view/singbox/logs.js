@@ -100,12 +100,19 @@ return view.extend({
 					class: 'sb-touch-btn sb-power-stop',
 					style: 'min-height: 28px; padding: 3px 9px; font-size: 12px;',
 					title: _('Close connection'),
+					'aria-label': _('Close connection'),
 					click: function() {
 						closeOneBtn.disabled = true;
-						sb.closeConnection(c.id).then(function() {
+						sb.closeConnection(c.id).then(function(res) {
+							if (res && res.success === false) {
+								closeOneBtn.disabled = false;
+								ui.addNotification(null, E('p', {}, res.error || _('Failed to close connection.')));
+								return;
+							}
 							loadConnections();
-						}).catch(function() {
+						}).catch(function(err) {
 							closeOneBtn.disabled = false;
+							ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to close connection.')));
 						});
 					}
 				}, '✕');
@@ -153,12 +160,17 @@ return view.extend({
 			style: 'min-height: 38px; font-size: 13px;',
 			click: function() {
 				connCloseAllBtn.disabled = true;
-				sb.closeConnection('all').then(function() {
+				sb.closeConnection('all').then(function(res) {
 					connCloseAllBtn.disabled = false;
+					if (res && res.success === false) {
+						ui.addNotification(null, E('p', {}, res.error || _('Failed to close connections.')));
+						return;
+					}
 					ui.addNotification(null, E('p', {}, _('All active connections closed.')), 'info');
 					loadConnections();
-				}).catch(function() {
+				}).catch(function(err) {
 					connCloseAllBtn.disabled = false;
+					ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to close connections.')));
 				});
 			}
 		}, '🗑️ ' + _('Close All'));
@@ -291,7 +303,9 @@ return view.extend({
 						sb.getLogs(150).then(function(lres) {
 							const lines = (lres && lres.logs) ? lres.logs : (Array.isArray(lres) ? lres : []);
 							pre.textContent = (lines && lines.length > 0) ? lines.join('\n') : _('No logs available yet...');
-						}).catch(function() {});
+						}).catch(function(err) {
+							ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to fetch logs.')));
+						});
 					} else {
 						pre.textContent = _('(Logging is disabled. Click "Turn ON Logging" above to stream real-time logs.)');
 					}
@@ -326,22 +340,35 @@ return view.extend({
 							pre.textContent = lines.join('\n');
 							pre.scrollTop = pre.scrollHeight;
 						}
-					}).catch(function() {});
+					}).catch(function(err) {
+						ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to load logs.')));
+					});
 				}
 			}
 		], 'connections');
 
 		renderConnectionsData(initialConns);
 
+		let lastLogPollErr = false;
 		poll.add(function() {
-			if (!isLogEnabled || subTabs.getActive() !== 'logs') return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return Promise.resolve();
+			if (!isLogEnabled || subTabs.getActive() !== 'logs') return Promise.resolve();
 			return sb.getLogs(150).then(function(res) {
+				lastLogPollErr = false;
 				const lines = (res && res.logs) ? res.logs : (Array.isArray(res) ? res : []);
 				if (lines && lines.length > 0) {
+					const nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 40;
 					pre.textContent = lines.join('\n');
-					pre.scrollTop = pre.scrollHeight;
+					if (nearBottom) {
+						pre.scrollTop = pre.scrollHeight;
+					}
 				}
-			}).catch(function() {});
+			}).catch(function(err) {
+				if (!lastLogPollErr) {
+					lastLogPollErr = true;
+					ui.addNotification(null, E('p', {}, _('Log polling error: ') + ((err && err.message) ? err.message : err)));
+				}
+			});
 		}, 3);
 
 		return E('div', { class: 'cbi-map' }, [
