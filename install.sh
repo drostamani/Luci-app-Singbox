@@ -109,7 +109,16 @@ if [ "$NEED_CORE" -eq 1 ]; then
 		CORE_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/${ASSET_NAME}"
 		REL_API="https://api.github.com/repos/SagerNet/sing-box/releases/tags/v${SB_VER}"
 		rm -f "$CORE_TAR"
-		EXPECTED_SHA256="$( (curl -fsSL --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API" || curl -fsSL -4 --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API") 2>/dev/null | tr '\n' ' ' | grep -oE "\"name\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"digest\"[[:space:]]*:[[:space:]]*\"sha256:[a-fA-F0-9]{64}\"" | grep -oE '[a-fA-F0-9]{64}' | head -n 1 | tr 'A-F' 'a-f' )"
+		EXPECTED_SHA256="$( (curl -fsSL --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API" || curl -fsSL -4 --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API") 2>/dev/null | jsonfilter -e "@.assets[@.name=\"${ASSET_NAME}\"].digest" 2>/dev/null | sed 's/^sha256://' | tr 'A-F' 'a-f' )"
+		if [ -z "$EXPECTED_SHA256" ] && [ "$SB_VER" = "1.14.8" ]; then
+			case "$SB_ARCH" in
+				linux-amd64-musl) EXPECTED_SHA256="b7d7d02a8a91e0173988acf345454e982feedb9d97a17e92eca787f17207dbee" ;;
+				linux-arm64-musl) EXPECTED_SHA256="c46e33b267e1614f616880dd2d6c602a1f5d6f88654a3ef25ae4ee69ad9ec19e" ;;
+				linux-armv7-musl) EXPECTED_SHA256="89431d80c57e69b20a7b010c79432850b39da4b09a44f0056250996706ce5041" ;;
+				linux-mipsle-softfloat-musl) EXPECTED_SHA256="9acbcb1b2d5078860be249104c6b0534ec3cb7e8bd0302c992ea26f84ea2363e" ;;
+				linux-mips-softfloat) EXPECTED_SHA256="48180e6da3ae1943dc9eacd45d9c6a76e62f89f5d4c8f307be7d8731b8483484" ;;
+			esac
+		fi
 		(curl -fsSL --max-time 120 -o "$CORE_TAR" "$CORE_URL" || curl -fsSL -4 --max-time 120 -o "$CORE_TAR" "$CORE_URL" || wget -O "$CORE_TAR" "$CORE_URL") || true
 		if [ -s "$CORE_TAR" ]; then
 			ACTUAL_SHA256="$(sha256sum "$CORE_TAR" 2>/dev/null | awk '{print tolower($1)}')"
