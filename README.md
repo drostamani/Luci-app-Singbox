@@ -1,7 +1,7 @@
 # 📡 Luci-app-Singbox
 
 > **Universal Sing-box Proxy Client & Transparent Proxy for OpenWrt Routers**  
-> **سازگار کامل با OpenWrt 25.12.6 (با پشتیبانی بومی از پکیج منیجر apk و فایروال nftables / fw4) و تمام نسخه‌های 21.02 تا 24.10**  
+> **سازگار انحصاری با OpenWrt 25.12+ (با پشتیبانی بومی از پکیج منیجر `apk` و فایروال `nftables` / `fw4`)**  
 > **بهترین و سبک‌ترین جایگزین مدرن برای Passwall2 با رابط کاربری اختصاصی موبایل (Mobile-First Touch UI)**
 
 ---

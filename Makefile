@@ -15,7 +15,7 @@ define Package/luci-app-singbox
 	SUBMENU:=3. Applications
 	TITLE:=LuCI Support for Sing-box Universal Proxy Client
 	PKGARCH:=all
-	DEPENDS:=+curl +ucode +ucode-mod-fs +ucode-mod-uci +rpcd-mod-ucode +ip-full +nftables +kmod-nft-tproxy +kmod-nft-socket +kmod-tun $(if $(CONFIG_USE_APK),+ca-certificates,+ca-bundle)
+	DEPENDS:=+curl +ca-certificates +ucode +ucode-mod-fs +ucode-mod-uci +rpcd-mod-ucode +ip-full +nftables +kmod-nft-tproxy +kmod-nft-socket +kmod-tun
 endef
 
 define Package/luci-app-singbox/description

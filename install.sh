@@ -1,6 +1,6 @@
 #!/bin/sh
-# Universal High-Speed Installer for luci-app-singbox on OpenWrt (21.02 - 25.12+)
-# Supports: apk (25.12+) & opkg (21.02-24.10) | Offline local archive & GitHub online install
+# Universal High-Speed Installer for luci-app-singbox on OpenWrt 25.12+ (apk)
+# Supports: apk (25.12+) & fw4 (nftables) | Offline local archive & GitHub online install
 # Architectures: x86_64, aarch64/arm64, armv7, armv6, mips, mipsel, mips64, riscv64, i386
 set -e
 
@@ -15,7 +15,11 @@ echo "=========================================================="
 
 # 0. Pre-flight system telemetry & compatibility checks
 if ! command -v fw4 >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
-	echo "[ERROR] fw4/nftables not found. OpenWrt 22.03+ (firewall4) is required; OpenWrt 21.02 and older (fw3/iptables) are not supported." >&2
+	echo "[ERROR] fw4/nftables not found. OpenWrt 25.12+ (firewall4) is required." >&2
+	exit 1
+fi
+if ! command -v apk >/dev/null 2>&1; then
+	echo "[ERROR] Requires OpenWrt 25.12+ (apk). Legacy opkg / OpenWrt 24.x and older are not supported." >&2
 	exit 1
 fi
 RAW_ARCH="$(uname -m)"
@@ -57,7 +61,7 @@ else
 	fi
 fi
 
-# 1. Install kernel modules & runtime dependencies (opkg or apk)
+# 1. Install kernel modules & runtime dependencies (apk - OpenWrt 25.12+)
 with_ipv4_fetch() {
 	local wrap_dir="/tmp/sb_v4bin_$$"
 	local rc=0
@@ -76,63 +80,30 @@ EOF
 	return "$rc"
 }
 
-if command -v apk >/dev/null 2>&1; then
-	echo "==> Detected apk package manager (OpenWrt 25.12+)"
-	CRIT_APK="curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
-	OPT_APK="kmod-tcp-bbr kmod-sched tc-tiny conntrack"
-	if ! apk info -e $CRIT_APK $OPT_APK >/dev/null 2>&1; then
-		if ! (apk update && apk add $CRIT_APK); then
-			echo "[WARN] apk install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
-			with_ipv4_fetch sh -c "apk update && apk add $CRIT_APK" || true
-		fi
-		if ! (apk add $OPT_APK 2>/dev/null); then
-			with_ipv4_fetch apk add $OPT_APK 2>/dev/null || true
-		fi
-	else
-		echo "==> Required runtime packages & kernel modules already installed."
+echo "==> Detected apk package manager (OpenWrt 25.12+)"
+CRIT_APK="curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
+OPT_APK="kmod-tcp-bbr kmod-sched tc-tiny conntrack"
+if ! apk info -e $CRIT_APK $OPT_APK >/dev/null 2>&1; then
+	if ! (apk update && apk add $CRIT_APK); then
+		echo "[WARN] apk install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
+		with_ipv4_fetch sh -c "apk update && apk add $CRIT_APK" || true
 	fi
-	MISSING_CRIT=""
-	for pkg in curl ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
-		if ! apk info -e "$pkg" >/dev/null 2>&1; then
-			MISSING_CRIT="${MISSING_CRIT} ${pkg}"
-		fi
-	done
-	if [ -n "$MISSING_CRIT" ]; then
-		echo "[ERROR] Critical packages failed to install:${MISSING_CRIT}" >&2
-		echo "[ERROR] Aborting to prevent broken TPROXY/TUN/DNS networking. Verify internet/DNS/feeds and retry." >&2
-		exit 1
-	fi
-elif command -v opkg >/dev/null 2>&1; then
-	echo "==> Detected opkg package manager (OpenWrt 21.02 - 24.10)"
-	CRIT_OPKG="curl ca-bundle ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
-	OPT_OPKG="kmod-tcp-bbr kmod-sched tc conntrack"
-	MISSING_OPKG=0
-	for pkg in $CRIT_OPKG; do
-		opkg status "$pkg" 2>/dev/null | grep -q "Status:.*installed" || { MISSING_OPKG=1; break; }
-	done
-	if [ "$MISSING_OPKG" -eq 1 ]; then
-		if ! (opkg update && opkg install $CRIT_OPKG); then
-			echo "[WARN] opkg install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
-			with_ipv4_fetch sh -c "opkg update && opkg install $CRIT_OPKG" || true
-		fi
-		if ! (opkg install $OPT_OPKG 2>/dev/null); then
-			with_ipv4_fetch opkg install $OPT_OPKG 2>/dev/null || true
-		fi
-	else
-		opkg install $OPT_OPKG 2>/dev/null || with_ipv4_fetch opkg install $OPT_OPKG 2>/dev/null || true
-		echo "==> Required runtime packages & kernel modules already installed."
-	fi
-	MISSING_CRIT=""
-	for pkg in curl ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
-		opkg status "$pkg" 2>/dev/null | grep -q "Status:.*installed" || MISSING_CRIT="${MISSING_CRIT} ${pkg}"
-	done
-	if [ -n "$MISSING_CRIT" ]; then
-		echo "[ERROR] Critical packages failed to install:${MISSING_CRIT}" >&2
-		echo "[ERROR] Aborting to prevent broken TPROXY/TUN/DNS networking. Verify internet/DNS/feeds and retry." >&2
-		exit 1
+	if ! (apk add $OPT_APK 2>/dev/null); then
+		with_ipv4_fetch apk add $OPT_APK 2>/dev/null || true
 	fi
 else
-	echo "[WARN] Neither apk nor opkg found; continuing with existing system packages."
+	echo "==> Required runtime packages & kernel modules already installed."
+fi
+MISSING_CRIT=""
+for pkg in curl ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
+	if ! apk info -e "$pkg" >/dev/null 2>&1; then
+		MISSING_CRIT="${MISSING_CRIT} ${pkg}"
+	fi
+done
+if [ -n "$MISSING_CRIT" ]; then
+	echo "[ERROR] Critical packages failed to install:${MISSING_CRIT}" >&2
+	echo "[ERROR] Aborting to prevent broken TPROXY/TUN/DNS networking. Verify internet/DNS/feeds and retry." >&2
+	exit 1
 fi
 
 # 2. Determine Sing-box binary architecture (-musl preferred for OpenWrt)
@@ -181,7 +152,7 @@ fi
 if [ "$NEED_CORE" -eq 1 ]; then
 	if [ -z "$SB_ARCH" ]; then
 		echo "[WARN] Unsupported CPU arch '$RAW_ARCH' for automatic core download. Try feed install."
-		(apk add sing-box || opkg install sing-box) 2>/dev/null || true
+		apk add sing-box 2>/dev/null || true
 	else
 		echo "==> Downloading Sing-box v${SB_VER} (${SB_ARCH})..."
 		CORE_TAR="/tmp/sing-box-core.tar.gz"
@@ -218,7 +189,7 @@ if [ "$NEED_CORE" -eq 1 ]; then
 			rm -rf "$CORE_TAR" /tmp/sb_core_extract
 		else
 			echo "[WARN] GitHub download failed; falling back to OpenWrt feed sing-box..."
-			(apk add sing-box || opkg install sing-box) 2>/dev/null || true
+			apk add sing-box 2>/dev/null || true
 		fi
 	fi
 fi
