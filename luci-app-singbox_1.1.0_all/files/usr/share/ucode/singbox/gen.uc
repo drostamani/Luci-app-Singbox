@@ -1,4 +1,5 @@
 import * as util from 'singbox.util';
+import * as parser from 'singbox.parser';
 
 export function generate_config(opts) {
 	let options = opts || {};
@@ -130,10 +131,28 @@ export function generate_config(opts) {
 		});
 	}
 
-	// 3. User proxy nodes
+	// 3. User proxy nodes (deep-clone so callers/nodes.json are never mutated)
 	for (let n in nodes) {
 		if (n && n.tag) {
-			push(outbounds, n);
+			let ob = json(sprintf('%J', n));
+			if (ob.type === 'hysteria2' || ob.type === 'tuic') {
+				if (ob.tls) {
+					delete ob.tls.fragment;
+					delete ob.tls.record_fragment;
+					delete ob.tls.fragment_fallback_delay;
+				}
+				if (ob.up_mbps !== null && ob.up_mbps <= 0) delete ob.up_mbps;
+				if (ob.down_mbps !== null && ob.down_mbps <= 0) delete ob.down_mbps;
+				if (ob.type === 'hysteria2') {
+					let sp = parser.normalize_hy2_server_ports(ob.server_ports, ob.server_port);
+					if (length(sp) > 0) {
+						ob.server_ports = sp;
+						delete ob.server_port;
+						if (!ob.hop_interval) ob.hop_interval = '45s';
+					}
+				}
+			}
+			push(outbounds, ob);
 		}
 	}
 
@@ -141,11 +160,6 @@ export function generate_config(opts) {
 	push(outbounds, {
 		type: 'direct',
 		tag: 'direct'
-	});
-
-	push(outbounds, {
-		type: 'block',
-		tag: 'block'
 	});
 
 	// Rule sets
@@ -197,7 +211,7 @@ export function generate_config(opts) {
 		}
 	}
 
-	// Route rules
+	// Route rules (deterministic 1.14+ order: dns-in hijack -> sniff -> dns protocol hijack -> ipv6 reject -> private/bypass)
 	let rules = [
 		{
 			inbound: ['dns-in'],
@@ -207,35 +221,35 @@ export function generate_config(opts) {
 			action: 'sniff'
 		},
 		{
-			inbound: ['tun-in', 'tproxy-in'],
-			port: [53],
+			protocol: 'dns',
 			action: 'hijack-dns'
-		},
-		{
-			ip_is_private: true,
-			outbound: 'direct'
-		},
-		{
-			ip_cidr: [
-				'127.0.0.0/8',
-				'::1/128',
-				'10.0.0.0/8',
-				'172.16.0.0/12',
-				'192.168.0.0/16',
-				'169.254.0.0/16',
-				'224.0.0.0/4',
-				'240.0.0.0/4'
-			],
-			outbound: 'direct'
 		}
 	];
 
 	if (!ipv6_proxy && options.dns_strategy !== 'prefer_ipv6') {
-		unshift(rules, {
+		push(rules, {
 			ip_version: 6,
 			action: 'reject'
 		});
 	}
+
+	push(rules, {
+		ip_is_private: true,
+		outbound: 'direct'
+	});
+	push(rules, {
+		ip_cidr: [
+			'127.0.0.0/8',
+			'::1/128',
+			'10.0.0.0/8',
+			'172.16.0.0/12',
+			'192.168.0.0/16',
+			'169.254.0.0/16',
+			'224.0.0.0/4',
+			'240.0.0.0/4'
+		],
+		outbound: 'direct'
+	});
 
 	if (block_ads) {
 		let ad_sets = [];
@@ -244,7 +258,7 @@ export function generate_config(opts) {
 		if (length(ad_sets) > 0) {
 			push(rules, {
 				rule_set: ad_sets,
-				outbound: 'block'
+				action: 'reject'
 			});
 		}
 	}
@@ -495,6 +509,7 @@ export function generate_config(opts) {
 		dns_strat = 'ipv4_only';
 	}
 
+	let mem_prof = parser.resolve_memory_profile(options.mem_total_mb);
 	let is_log_disabled = (options.log_enabled === false || options.log_enabled === '0' || options.log_level === 'off');
 	let conf = {
 		log: {
@@ -511,13 +526,18 @@ export function generate_config(opts) {
 				external_controller: '127.0.0.1:' + clash_api_port,
 				external_ui: 'ui',
 				secret: ''
+			},
+			debug: {
+				gc_percent: mem_prof.gc_percent,
+				memory_limit: mem_prof.memory_limit
 			}
 		},
 		dns: {
 			servers: dns_servers,
 			rules: dns_rules,
 			final: 'remote-dns',
-			strategy: dns_strat
+			strategy: dns_strat,
+			cache_capacity: 4096
 		},
 		inbounds: inbounds,
 		outbounds: outbounds,

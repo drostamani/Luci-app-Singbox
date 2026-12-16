@@ -25,6 +25,11 @@ function uci_get_opt(sec, opt, def_val) {
 	return (def_val !== null) ? def_val : '';
 }
 
+function uci_get_port(sec, opt, def_val) {
+	let v = trim(uci_get_opt(sec, opt, def_val));
+	return util.is_safe_port(v) ? v : def_val;
+}
+
 function now_ms() {
 	let raw = util.read_file('/proc/uptime');
 	if (raw) {
@@ -55,7 +60,7 @@ function url_encode(str) {
 
 function flush_network_caches() {
 	util.exec_cmd('killall -HUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq restart 2>/dev/null');
-	let api_port = uci_get_opt('main', 'clash_api_port', '9090');
+	let api_port = uci_get_port('main', 'clash_api_port', '9090');
 	util.exec_cmd('curl -s --connect-timeout 2 -X DELETE http://127.0.0.1:' + api_port + '/connections 2>/dev/null; curl -s --connect-timeout 2 -X POST http://127.0.0.1:' + api_port + '/dns/flush 2>/dev/null');
 	util.exec_cmd('ip route flush cache 2>/dev/null; conntrack -F 2>/dev/null');
 }
@@ -327,10 +332,18 @@ function resolve_auto_tag_from_conf(conf) {
 	return 'auto';
 }
 
+export function get_mem_total_mb() {
+	let mem_raw = util.read_file('/proc/meminfo') || '';
+	let mt = match(mem_raw, /MemTotal:\s*([0-9]+)\s*kB/);
+	if (mt && mt[1]) return int(int(mt[1]) / 1024);
+	return 0;
+};
+
 export function generate_active_config(default_node) {
 	let target_node = default_node || get_current_node();
 	let feat = get_features();
 	let ipv6_ok = has_global_ipv6();
+	let mem_total_mb = get_mem_total_mb();
 	let raw_profile = util.read_file('/etc/singbox/profile_raw.json');
 	if (raw_profile && parser.is_full_singbox_profile(raw_profile)) {
 		let full_obj = json(raw_profile);
@@ -345,7 +358,8 @@ export function generate_active_config(default_node) {
 			ipv6_proxy: feat.ipv6_proxy,
 			disable_fakeip: feat.disable_fakeip,
 			block_ads: feat.block_ads,
-			bypass_iran: feat.bypass_iran
+			bypass_iran: feat.bypass_iran,
+			mem_total_mb: mem_total_mb
 		});
 		util.write_json('/etc/singbox/config.json', conf);
 		return { full_profile: true, path: '/etc/singbox/config.json' };
@@ -368,7 +382,8 @@ export function generate_active_config(default_node) {
 		direct_dns: dns_cfg.direct_dns,
 		custom_direct_dns: dns_cfg.custom_direct_dns,
 		dns_strategy: dns_cfg.dns_strategy,
-		dns_hijack: dns_cfg.dns_hijack
+		dns_hijack: dns_cfg.dns_hijack,
+		mem_total_mb: mem_total_mb
 	});
 	util.write_json('/etc/singbox/config.json', conf);
 	return { full_profile: false, path: '/etc/singbox/config.json' };
@@ -390,14 +405,15 @@ export function select_node(tag) {
 
 	let feat = get_features();
 	let st = get_service_status();
+	let clash_port = util.is_safe_port(feat.clash_port) ? feat.clash_port : '9090';
 	if (res.full_profile && st.running) {
 		let put_data = sprintf('%J', { name: resolved_tag });
-		let http_code = trim(util.exec_cmd("curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 -X PUT -H 'Content-Type: application/json' -d '" + replace(put_data, /'/g, "'\\''") + "' http://127.0.0.1:" + feat.clash_port + "/proxies/proxy 2>/dev/null"));
+		let http_code = trim(util.exec_cmd("curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 -X PUT -H 'Content-Type: application/json' -d '" + util.sh_escape(put_data) + "' http://127.0.0.1:" + clash_port + "/proxies/proxy 2>/dev/null"));
 
 		if (substr(http_code, 0, 1) === '2') {
 			// Immediately sever stale connections & flush DNS caches cleanly
-			util.exec_cmd("curl -s --connect-timeout 2 -X DELETE http://127.0.0.1:" + feat.clash_port + "/connections 2>/dev/null; " +
-				"curl -s --connect-timeout 2 -X POST http://127.0.0.1:" + feat.clash_port + "/dns/flush 2>/dev/null; " +
+			util.exec_cmd("curl -s --connect-timeout 2 -X DELETE http://127.0.0.1:" + clash_port + "/connections 2>/dev/null; " +
+				"curl -s --connect-timeout 2 -X POST http://127.0.0.1:" + clash_port + "/dns/flush 2>/dev/null; " +
 				"killall -HUP dnsmasq 2>/dev/null");
 		} else {
 			service_action('restart');
@@ -739,14 +755,13 @@ export function check_core_update() {
 		cur_clean = m[1];
 	}
 
-	let mixed_port = uci_get_opt('main', 'mixed_port', '2080');
+	let mixed_port = uci_get_port('main', 'mixed_port', '2080');
 	let st = get_service_status();
 	let api_url = 'https://api.github.com/repos/SagerNet/sing-box/releases/latest';
-	let gh_mirror = 'https://ghfast.top/' + api_url;
 
 	let try_api_fetch = function(use_proxy, url_target) {
 		let pflag = use_proxy ? (" -x socks5h://127.0.0.1:" + mixed_port + " ") : " --noproxy '*' ";
-		let args = "-f -s -k -L --connect-timeout 6 --max-time 12" + pflag + "-H 'User-Agent: singbox-luci' '" + url_target + "'";
+		let args = "-f -s -L --connect-timeout 6 --max-time 12" + pflag + "-H 'User-Agent: singbox-luci' '" + util.sh_escape(url_target) + "'";
 		let resp = use_proxy ? util.exec_cmd('curl ' + args) : curl_direct_fetch(args, url_target);
 		if (resp && length(trim(resp)) > 0) {
 			try {
@@ -765,12 +780,6 @@ export function check_core_update() {
 	}
 	if (!release_obj) {
 		release_obj = try_api_fetch(false, api_url);
-	}
-	if (!release_obj && st.running) {
-		release_obj = try_api_fetch(true, gh_mirror);
-	}
-	if (!release_obj) {
-		release_obj = try_api_fetch(false, gh_mirror);
 	}
 
 	if (!release_obj) {
@@ -880,10 +889,63 @@ export function upgrade_core(target_tag) {
 		arch_suffix = 'linux-386-musl';
 	}
 
-	let mixed_port = uci_get_opt('main', 'mixed_port', '2080');
+	let mixed_port = uci_get_port('main', 'mixed_port', '2080');
 	let st = get_service_status();
-	let url = 'https://github.com/SagerNet/sing-box/releases/download/' + tag + '/sing-box-' + ver + '-' + arch_suffix + '.tar.gz';
-	let mirror_url = 'https://ghfast.top/' + url;
+	let asset_name = 'sing-box-' + ver + '-' + arch_suffix + '.tar.gz';
+	let url = 'https://github.com/SagerNet/sing-box/releases/download/' + tag + '/' + asset_name;
+
+	let resolve_expected_sha256 = function() {
+		let rel_api = 'https://api.github.com/repos/SagerNet/sing-box/releases/tags/' + tag;
+		let fetch_rel = function(use_proxy) {
+			let pflag = use_proxy ? (" -x socks5h://127.0.0.1:" + mixed_port + " ") : " --noproxy '*' ";
+			let args = "-f -s -L --connect-timeout 6 --max-time 15" + pflag + "-H 'User-Agent: singbox-luci' '" + util.sh_escape(rel_api) + "'";
+			let resp = use_proxy ? util.exec_cmd('curl ' + args) : curl_direct_fetch(args, rel_api);
+			if (!resp || length(trim(resp)) === 0) return null;
+			try {
+				let obj = json(resp);
+				if (type(obj) === 'object' && type(obj.assets) === 'array') return obj;
+			} catch (e) {}
+			return null;
+		};
+		let rel_obj = st.running ? fetch_rel(true) : null;
+		if (!rel_obj) rel_obj = fetch_rel(false);
+		if (!rel_obj) return '';
+
+		let sum_url = '';
+		for (let a in rel_obj.assets) {
+			if (!a || !a.name) continue;
+			if (a.name === asset_name && a.digest) {
+				let m = match('' + a.digest, /^sha256:([a-fA-F0-9]{64})$/);
+				if (m && m[1]) return lc(m[1]);
+			}
+			if ((a.name === 'checksums.txt' || a.name === asset_name + '.sha256') && a.browser_download_url) {
+				sum_url = '' + a.browser_download_url;
+			}
+		}
+		if (length(sum_url) > 0 && index(sum_url, 'https://github.com/') === 0) {
+			let fetch_txt = function(use_proxy) {
+				let pflag = use_proxy ? (" -x socks5h://127.0.0.1:" + mixed_port + " ") : " --noproxy '*' ";
+				let args = "-f -s -L --connect-timeout 6 --max-time 15" + pflag + "'" + util.sh_escape(sum_url) + "'";
+				return use_proxy ? util.exec_cmd('curl ' + args) : curl_direct_fetch(args, sum_url);
+			};
+			let txt = st.running ? fetch_txt(true) : '';
+			if (!txt || length(trim(txt)) === 0) txt = fetch_txt(false);
+			if (txt) {
+				for (let line in split(txt, '\n')) {
+					let m = match(trim(line), /^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+					if (m && m[1] && (trim(m[2]) === asset_name || length(split(txt, '\n')) === 1)) {
+						return lc(m[1]);
+					}
+				}
+			}
+		}
+		return '';
+	};
+
+	let expected_sha256 = resolve_expected_sha256();
+	if (!match(expected_sha256, /^[a-f0-9]{64}$/)) {
+		return { success: false, error: 'Failed to retrieve official SHA256 checksum from GitHub Releases' };
+	}
 
 	util.write_json('/tmp/sb_upgrade_state.json', {
 		state: 'running',
@@ -896,11 +958,11 @@ export function upgrade_core(target_tag) {
 	let wan_dns = detect_wan_dns();
 	let script = "#!/bin/sh\n" +
 		"echo $$ > /tmp/sb_upgrade.pid\n" +
-		"TAG='" + replace(tag, /'/g, "'\\''") + "'\n" +
-		"URL='" + replace(url, /'/g, "'\\''") + "'\n" +
-		"MIRROR='" + replace(mirror_url, /'/g, "'\\''") + "'\n" +
-		"MPORT='" + replace(mixed_port, /'/g, "'\\''") + "'\n" +
-		"WAN_DNS='" + replace(wan_dns, /'/g, "'\\''") + "'\n" +
+		"TAG='" + util.sh_escape(tag) + "'\n" +
+		"URL='" + util.sh_escape(url) + "'\n" +
+		"EXPECTED_SHA256='" + util.sh_escape(expected_sha256) + "'\n" +
+		"MPORT='" + util.sh_escape(mixed_port) + "'\n" +
+		"WAN_DNS='" + util.sh_escape(wan_dns) + "'\n" +
 		"CURL_BIN=$(command -v curl 2>/dev/null || echo /usr/bin/curl)\n" +
 		"direct_dl() {\n" +
 		"  local u=\"$1\" extra=\"$2\" h ip\n" +
@@ -910,33 +972,36 @@ export function upgrade_core(target_tag) {
 		"  fi\n" +
 		"  if command -v start-stop-daemon >/dev/null 2>&1 && id -u nobody >/dev/null 2>&1; then\n" +
 		"    if [ -n \"$ip\" ]; then\n" +
-		"      start-stop-daemon -S -q -c nobody -x \"$CURL_BIN\" -- $extra -f -s -k -L --connect-timeout 10 --max-time 120 --noproxy '*' --resolve \"${h}:443:${ip}\" \"$u\" > /tmp/sb_upgrade/sing-box.tar.gz.part && mv -f /tmp/sb_upgrade/sing-box.tar.gz.part /tmp/sb_upgrade/sing-box.tar.gz\n" +
+		"      start-stop-daemon -S -q -c nobody -x \"$CURL_BIN\" -- $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' --resolve \"${h}:443:${ip}\" \"$u\" > /tmp/sb_upgrade/sing-box.tar.gz.part && mv -f /tmp/sb_upgrade/sing-box.tar.gz.part /tmp/sb_upgrade/sing-box.tar.gz\n" +
 		"    else\n" +
-		"      start-stop-daemon -S -q -c nobody -x \"$CURL_BIN\" -- $extra -f -s -k -L --connect-timeout 10 --max-time 120 --noproxy '*' \"$u\" > /tmp/sb_upgrade/sing-box.tar.gz.part && mv -f /tmp/sb_upgrade/sing-box.tar.gz.part /tmp/sb_upgrade/sing-box.tar.gz\n" +
+		"      start-stop-daemon -S -q -c nobody -x \"$CURL_BIN\" -- $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' \"$u\" > /tmp/sb_upgrade/sing-box.tar.gz.part && mv -f /tmp/sb_upgrade/sing-box.tar.gz.part /tmp/sb_upgrade/sing-box.tar.gz\n" +
 		"    fi\n" +
 		"  else\n" +
 		"    if [ -n \"$ip\" ]; then\n" +
-		"      curl $extra -f -s -k -L --connect-timeout 10 --max-time 120 --noproxy '*' --resolve \"${h}:443:${ip}\" -o /tmp/sb_upgrade/sing-box.tar.gz \"$u\"\n" +
+		"      curl $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' --resolve \"${h}:443:${ip}\" -o /tmp/sb_upgrade/sing-box.tar.gz \"$u\"\n" +
 		"    else\n" +
-		"      curl $extra -f -s -k -L --connect-timeout 10 --max-time 120 --noproxy '*' -o /tmp/sb_upgrade/sing-box.tar.gz \"$u\"\n" +
+		"      curl $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' -o /tmp/sb_upgrade/sing-box.tar.gz \"$u\"\n" +
 		"    fi\n" +
 		"  fi\n" +
 		"}\n" +
 		write_state_sh +
 		"rm -rf /tmp/sb_upgrade && mkdir -p /tmp/sb_upgrade\n" +
 		"DL_OK=0\n" +
-		(st.running ? "if curl -f -s -k -L --connect-timeout 10 --max-time 120 -x \"socks5h://127.0.0.1:${MPORT}\" -o /tmp/sb_upgrade/sing-box.tar.gz \"$URL\"; then DL_OK=1; fi\n" : "") +
+		(st.running ? "if curl -f -s -L --connect-timeout 10 --max-time 120 -x \"socks5h://127.0.0.1:${MPORT}\" -o /tmp/sb_upgrade/sing-box.tar.gz \"$URL\"; then DL_OK=1; fi\n" : "") +
 		"if [ \"$DL_OK\" -eq 0 ] && direct_dl \"$URL\" ''; then DL_OK=1; fi\n" +
 		"if [ \"$DL_OK\" -eq 0 ] && direct_dl \"$URL\" '-4'; then DL_OK=1; fi\n" +
-		(st.running ? "if [ \"$DL_OK\" -eq 0 ] && curl -f -s -k -L --connect-timeout 10 --max-time 120 -x \"socks5h://127.0.0.1:${MPORT}\" -o /tmp/sb_upgrade/sing-box.tar.gz \"$MIRROR\"; then DL_OK=1; fi\n" : "") +
-		"if [ \"$DL_OK\" -eq 0 ] && direct_dl \"$MIRROR\" ''; then DL_OK=1; fi\n" +
-		"if [ \"$DL_OK\" -eq 0 ] && direct_dl \"$MIRROR\" '-4'; then DL_OK=1; fi\n" +
 		"if [ \"$DL_OK\" -eq 0 ] || [ ! -s /tmp/sb_upgrade/sing-box.tar.gz ]; then\n" +
 		"  rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
-		"  write_state error download \"$TAG\" false '' 'Download failed from GitHub and mirror'\n" +
+		"  write_state error download \"$TAG\" false '' 'Download failed from GitHub Releases'\n" +
 		"  exit 1\n" +
 		"fi\n" +
 		"write_state running verifying \"$TAG\" false '' ''\n" +
+		"ACTUAL_SHA256=$(sha256sum /tmp/sb_upgrade/sing-box.tar.gz 2>/dev/null | awk '{print tolower($1)}')\n" +
+		"if [ -z \"$ACTUAL_SHA256\" ] || [ \"$ACTUAL_SHA256\" != \"$EXPECTED_SHA256\" ]; then\n" +
+		"  rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error verify \"$TAG\" false '' 'SHA256 checksum verification failed'\n" +
+		"  exit 1\n" +
+		"fi\n" + +
 		"if ! tar -xzf /tmp/sb_upgrade/sing-box.tar.gz -C /tmp/sb_upgrade; then\n" +
 		"  rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
 		"  write_state error extract \"$TAG\" false '' 'Corrupt archive or insufficient /tmp space'\n" +
@@ -1148,8 +1213,8 @@ function fetch_and_parse_sub(url, update_route) {
 	let parsed = null;
 
 	if (util.starts_with(safe_url, 'http://') || util.starts_with(safe_url, 'https://')) {
-		let escaped_url = replace(safe_url, /'/g, "'\\''");
-		let mixed_port = uci_get_opt('main', 'mixed_port', '2080');
+		let escaped_url = util.sh_escape(safe_url);
+		let mixed_port = uci_get_port('main', 'mixed_port', '2080');
 		let st = get_service_status();
 
 		let try_curl = function(use_proxy) {
@@ -1300,17 +1365,22 @@ function get_active_profile_id() {
 }
 
 export function update_subscription(url, profile_sec, update_route, force_activate, is_scheduled) {
+	if (profile_sec !== null && length('' + profile_sec) > 0 && !util.is_safe_id('' + profile_sec)) {
+		return { success: false, error: 'Invalid profile id' };
+	}
+	let safe_sec = profile_sec ? trim('' + profile_sec) : '';
+
 	let target_url = trim(url || '');
-	if (length(target_url) === 0 && profile_sec) {
-		target_url = trim(uci_get_opt(profile_sec, 'url', ''));
+	if (length(target_url) === 0 && length(safe_sec) > 0) {
+		target_url = trim(uci_get_opt(safe_sec, 'url', ''));
 	}
 	if (length(target_url) === 0) {
 		target_url = trim(uci_get_opt('main', 'sub_url', ''));
 	}
 
 	let route_pref = trim(update_route || '');
-	if (length(route_pref) === 0 && profile_sec) {
-		route_pref = trim(uci_get_opt(profile_sec, 'update_route', ''));
+	if (length(route_pref) === 0 && length(safe_sec) > 0) {
+		route_pref = trim(uci_get_opt(safe_sec, 'update_route', ''));
 	}
 	let safe_route = normalize_update_route(route_pref);
 
@@ -1318,31 +1388,34 @@ export function update_subscription(url, profile_sec, update_route, force_activa
 	if (!parsed.success) return parsed;
 
 	let active_id = get_active_profile_id();
-	let should_apply = (!profile_sec || force_activate === true || length(active_id) === 0 || active_id === profile_sec);
+	let should_apply = (length(safe_sec) === 0 || force_activate === true || length(active_id) === 0 || active_id === safe_sec);
 
-	if (profile_sec) {
-		save_profile_raw(profile_sec, parsed.raw_body);
+	if (length(safe_sec) > 0) {
+		save_profile_raw(safe_sec, parsed.raw_body);
 	}
 
-	let escaped_url = replace(target_url, /'/g, "'\\''");
 	let now_str = trim(util.exec_cmd('date "+%Y-%m-%d %H:%M"'));
 	let now_ts = '' + time();
-	let uci_cmd = '';
-	if (should_apply) {
-		uci_cmd += "uci set singbox.main.sub_url='" + escaped_url + "'; ";
-		if (profile_sec) {
-			uci_cmd += "uci set singbox.main.active_profile='" + profile_sec + "'; ";
+	try {
+		let cur = uci.cursor();
+		if (cur) {
+			if (should_apply) {
+				cur.set('singbox', 'main', 'sub_url', target_url);
+				if (length(safe_sec) > 0) {
+					cur.set('singbox', 'main', 'active_profile', safe_sec);
+				}
+			}
+			if (length(safe_sec) > 0) {
+				cur.set('singbox', safe_sec, 'url', target_url);
+				cur.set('singbox', safe_sec, 'update_route', safe_route);
+				cur.set('singbox', safe_sec, 'node_count', '' + length(parsed.nodes));
+				cur.set('singbox', safe_sec, 'last_update', now_str);
+				cur.set('singbox', safe_sec, 'last_update_ts', now_ts);
+			}
+			cur.save('singbox');
+			cur.commit('singbox');
 		}
-	}
-	if (profile_sec) {
-		uci_cmd += "uci set singbox." + profile_sec + ".url='" + escaped_url + "'; " +
-			"uci set singbox." + profile_sec + ".update_route='" + safe_route + "'; " +
-			"uci set singbox." + profile_sec + ".node_count='" + length(parsed.nodes) + "'; " +
-			"uci set singbox." + profile_sec + ".last_update='" + now_str + "'; " +
-			"uci set singbox." + profile_sec + ".last_update_ts='" + now_ts + "'; ";
-	}
-	uci_cmd += "uci commit singbox";
-	util.exec_cmd(uci_cmd);
+	} catch (e) {}
 
 	let tunnel_restarted = false;
 	if (should_apply) {
@@ -1537,6 +1610,7 @@ export function save_profile_content(profile_sec, content) {
 	} else {
 		let feat = get_features();
 		let ipv6_ok = has_global_ipv6();
+		let mem_total_mb = get_mem_total_mb();
 		let test_conf = null;
 		if (parsed.is_full) {
 			test_conf = parser.adapt_full_profile(parsed.full_obj, {
@@ -1550,7 +1624,8 @@ export function save_profile_content(profile_sec, content) {
 				ipv6_proxy: feat.ipv6_proxy,
 				disable_fakeip: feat.disable_fakeip,
 				block_ads: feat.block_ads,
-				bypass_iran: feat.bypass_iran
+				bypass_iran: feat.bypass_iran,
+				mem_total_mb: mem_total_mb
 			});
 		} else {
 			let dns_cfg = get_dns_settings();
@@ -1569,7 +1644,8 @@ export function save_profile_content(profile_sec, content) {
 				direct_dns: dns_cfg.direct_dns,
 				custom_direct_dns: dns_cfg.custom_direct_dns,
 				dns_strategy: dns_cfg.dns_strategy,
-				dns_hijack: dns_cfg.dns_hijack
+				dns_hijack: dns_cfg.dns_hijack,
+				mem_total_mb: mem_total_mb
 			});
 		}
 		util.write_json('/tmp/sb_edit_check.json', test_conf);
@@ -1793,23 +1869,40 @@ export function save_profile(name, url, existing_id, update_route, auto_update, 
 	if (iv_num < 1) iv_num = 12;
 	if (iv_num > 720) iv_num = 720;
 
-	let esc_name = replace(safe_name, /'/g, "'\\''");
-	let esc_url = replace(safe_url, /'/g, "'\\''");
 	let sec_id = trim(existing_id || '');
 	let is_new = false;
-	if (length(sec_id) === 0 || !match(sec_id, /^[A-Za-z0-9_]+$/)) {
-		sec_id = 'prof_' + substr(util.exec_cmd("printf '%s' '" + esc_name + "' | md5sum | cut -c1-8"), 0, 8);
+	let cur = uci.cursor();
+	let existing_ok = false;
+	if (util.is_safe_id(sec_id) && sec_id !== 'main' && sec_id !== 'default') {
+		if (cur) {
+			let sec_obj = cur.get_all('singbox', sec_id);
+			if (type(sec_obj) === 'object' && sec_obj['.type'] === 'profile') {
+				existing_ok = true;
+			}
+		}
+	}
+	if (!existing_ok) {
+		if (length(sec_id) > 0 && (sec_id === 'main' || sec_id === 'default' || !util.is_safe_id(sec_id))) {
+			return { success: false, error: 'Invalid or reserved profile id' };
+		}
+		sec_id = 'prof_' + substr(util.exec_cmd("printf '%s' '" + util.sh_escape(safe_name) + "' | md5sum | cut -c1-8"), 0, 8);
 		is_new = true;
 	}
 
-	util.exec_cmd("uci -q get singbox.default >/dev/null && [ -z \"$(uci -q get singbox.default.url)\" ] && uci delete singbox.default; " +
-		"uci set singbox." + sec_id + "=profile; " +
-		"uci set singbox." + sec_id + ".name='" + esc_name + "'; " +
-		"uci set singbox." + sec_id + ".url='" + esc_url + "'; " +
-		"uci set singbox." + sec_id + ".update_route='" + safe_route + "'; " +
-		"uci set singbox." + sec_id + ".auto_update='" + auto_val + "'; " +
-		"uci set singbox." + sec_id + ".interval='" + iv_num + "'; " +
-		"uci commit singbox");
+	if (cur) {
+		let def_sec = cur.get_all('singbox', 'default');
+		if (type(def_sec) === 'object' && length(trim('' + (def_sec.url || ''))) === 0) {
+			cur.delete('singbox', 'default');
+		}
+		cur.set('singbox', sec_id, 'profile');
+		cur.set('singbox', sec_id, 'name', safe_name);
+		cur.set('singbox', sec_id, 'url', safe_url);
+		cur.set('singbox', sec_id, 'update_route', safe_route);
+		cur.set('singbox', sec_id, 'auto_update', auto_val);
+		cur.set('singbox', sec_id, 'interval', '' + iv_num);
+		cur.save('singbox');
+		cur.commit('singbox');
+	}
 
 	sync_auto_update_cron();
 	let active_id = get_active_profile_id();
@@ -1823,12 +1916,26 @@ export function delete_profile(name) {
 	let active_id = get_active_profile_id();
 	for (let p in profs) {
 		if (p.id === name || p.name === name) {
-			util.exec_cmd("uci delete singbox." + p.id + "; uci commit singbox; rm -f '/etc/singbox/profiles/" + p.id + ".raw'");
+			if (!util.is_safe_id(p.id) || p.id === 'main') {
+				return { success: false, error: 'Invalid profile id' };
+			}
+			let cur = uci.cursor();
+			if (cur) {
+				cur.delete('singbox', p.id);
+				cur.save('singbox');
+				cur.commit('singbox');
+			}
+			util.exec_cmd("rm -f '/etc/singbox/profiles/" + util.sh_escape(p.id) + ".raw'");
 			sync_auto_update_cron();
 			let rem = get_profiles();
 			if (length(rem) === 0) {
 				util.write_json('/etc/singbox/nodes.json', []);
-				util.exec_cmd("uci -q delete singbox.main.active_profile; uci set singbox.main.current_node='direct'; uci commit singbox");
+				if (cur) {
+					cur.delete('singbox', 'main', 'active_profile');
+					cur.set('singbox', 'main', 'current_node', 'direct');
+					cur.save('singbox');
+					cur.commit('singbox');
+				}
 				let feat = get_features();
 				let dns_cfg = get_dns_settings();
 				let conf = gen.generate_config({
@@ -1844,7 +1951,8 @@ export function delete_profile(name) {
 					direct_dns: dns_cfg.direct_dns,
 					custom_direct_dns: dns_cfg.custom_direct_dns,
 					dns_strategy: dns_cfg.dns_strategy,
-					dns_hijack: dns_cfg.dns_hijack
+					dns_hijack: dns_cfg.dns_hijack,
+					mem_total_mb: get_mem_total_mb()
 				});
 				util.write_json('/etc/singbox/config.json', conf);
 				service_action('restart');
@@ -2331,7 +2439,7 @@ export function get_logs(lines_count) {
 };
 
 export function get_connections() {
-	let clash_port = uci_get_opt('main', 'clash_api_port', '9090');
+	let clash_port = uci_get_port('main', 'clash_api_port', '9090');
 	let raw = util.exec_cmd('curl -s -m 2 http://127.0.0.1:' + clash_port + '/connections 2>/dev/null');
 	if (!raw || length(trim(raw)) === 0) {
 		return {
@@ -2415,7 +2523,7 @@ export function get_connections() {
 
 export function close_connection(id) {
 	let target_id = trim('' + (id || ''));
-	let clash_port = uci_get_opt('main', 'clash_api_port', '9090');
+	let clash_port = uci_get_port('main', 'clash_api_port', '9090');
 	if (target_id === 'all') {
 		util.exec_cmd('curl -s -m 2 -X DELETE http://127.0.0.1:' + clash_port + '/connections 2>/dev/null');
 		return { success: true, closed: 'all' };

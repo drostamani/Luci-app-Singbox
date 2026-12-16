@@ -1,5 +1,51 @@
 import * as util from 'singbox.util';
 
+export function normalize_hy2_server_ports(raw_ports, fallback_port) {
+	let res = [];
+	let items = [];
+	if (type(raw_ports) === 'array') {
+		items = raw_ports;
+	} else if (raw_ports !== null && raw_ports !== false && length('' + raw_ports) > 0) {
+		items = ['' + raw_ports];
+	}
+	for (let item in items) {
+		if (item === null || item === false) continue;
+		let parts = split('' + item, ',');
+		for (let part in parts) {
+			let tok = trim(part);
+			if (length(tok) === 0) continue;
+			tok = replace(tok, /\s*[-:]\s*/g, ':');
+			if (match(tok, /^[0-9]+$/)) {
+				let pnum = int(tok);
+				if (pnum > 0) push(res, pnum + ':' + pnum);
+			} else if (match(tok, /^[0-9]+:[0-9]+$/)) {
+				push(res, tok);
+			}
+		}
+	}
+	if (length(res) === 0) {
+		let fb = int(fallback_port || 0);
+		if (fb > 0) push(res, fb + ':' + fb);
+	}
+	return res;
+};
+
+export function resolve_memory_profile(mem_total_mb) {
+	let mem_mb = int(mem_total_mb || 0);
+	if (mem_mb <= 0) {
+		let mem_raw = util.read_file('/proc/meminfo') || '';
+		let mt = match(mem_raw, /MemTotal:\s*([0-9]+)\s*kB/);
+		if (mt && mt[1]) mem_mb = int(int(mt[1]) / 1024);
+	}
+	if (mem_mb <= 0 || mem_mb <= 512) {
+		return { gc_percent: 25, memory_limit: '90m' };
+	}
+	if (mem_mb <= 1536) {
+		return { gc_percent: 30, memory_limit: '160m' };
+	}
+	return { gc_percent: 30, memory_limit: '220m' };
+};
+
 export function parse_vless_link(link) {
 	let clean = trim(link);
 	if (!util.starts_with(clean, 'vless://')) return null;
@@ -226,6 +272,11 @@ export function parse_hysteria2_link(link) {
 			insecure: params['insecure'] === '1'
 		}
 	};
+
+	if (params['mport']) {
+		let sp = normalize_hy2_server_ports(params['mport'], port);
+		if (length(sp) > 0) outbound.server_ports = sp;
+	}
 
 	if (params['obfs']) {
 		outbound.obfs = {
@@ -581,7 +632,8 @@ function clash_proxy_to_outbound(p) {
 			};
 		}
 		if (p.ports && length('' + p.ports) > 0) {
-			ob.server_ports = [replace('' + p.ports, '-', ':')];
+			let sp = normalize_hy2_server_ports(p.ports, port);
+			if (length(sp) > 0) ob.server_ports = sp;
 		}
 		return ob;
 	}
@@ -821,6 +873,13 @@ export function adapt_full_profile(profile, opts) {
 		p.experimental.cache_file.enabled = true;
 		p.experimental.cache_file.path = '/tmp/singbox_cache.db';
 	}
+	let mem_prof = resolve_memory_profile(options.mem_total_mb);
+	if (!p.experimental.debug || type(p.experimental.debug) !== 'object') {
+		p.experimental.debug = {};
+	}
+	delete p.experimental.debug.oom_killer;
+	p.experimental.debug.gc_percent = mem_prof.gc_percent;
+	p.experimental.debug.memory_limit = mem_prof.memory_limit;
 
 	// 2. Adapt Inbounds for Router Transparent Proxy
 	let is_tun_mode = (options.mode === 'tun');
@@ -906,7 +965,26 @@ export function adapt_full_profile(profile, opts) {
 		});
 	}
 
-	// 3. Adapt Route Rules
+	// 3. Adapt Route Rules (migrate deprecated block/dns outbounds + enforce 1.14+ rule order)
+	let block_tags = { 'block': true };
+	let dns_out_tags = { 'dns-out': true };
+	if (p.outbounds && type(p.outbounds) === 'array') {
+		let kept_outbounds = [];
+		for (let ob in p.outbounds) {
+			if (!ob) continue;
+			if (ob.type === 'block') {
+				if (ob.tag) block_tags[ob.tag] = true;
+				continue;
+			}
+			if (ob.type === 'dns') {
+				if (ob.tag) dns_out_tags[ob.tag] = true;
+				continue;
+			}
+			push(kept_outbounds, ob);
+		}
+		p.outbounds = kept_outbounds;
+	}
+
 	let block_ads = (options.block_ads !== false && options.block_ads !== 0 && options.block_ads !== '0');
 	let bypass_iran = (options.bypass_iran !== false && options.bypass_iran !== 0 && options.bypass_iran !== '0');
 	let ad_tag_set = {
@@ -932,13 +1010,29 @@ export function adapt_full_profile(profile, opts) {
 	};
 
 	if (p.route && type(p.route.rules) === 'array') {
-		let has_dns_hijack = false;
 		let has_quic_reject = false;
 		let has_apple_reject = false;
 		let filtered_rules = [];
 		for (let r in p.route.rules) {
 			if (!r) continue;
-			if (ipv6_proxy && r.ip_version === 6 && r.action === 'reject' && !r.inbound && !r.outbound && !r.domain && !r.domain_suffix && !r.rule_set && !r.port && !r.protocol) {
+			if (r.outbound && block_tags[r.outbound]) {
+				delete r.outbound;
+				r.action = 'reject';
+			} else if (r.outbound && dns_out_tags[r.outbound]) {
+				delete r.outbound;
+				r.action = 'hijack-dns';
+			}
+			// Strip standalone preamble rules so we can re-emit them in guaranteed 1.14+ order
+			if (r.action === 'sniff' && !r.inbound && !r.outbound && !r.domain && !r.domain_suffix && !r.rule_set && !r.port && !r.protocol) {
+				continue;
+			}
+			if (r.action === 'hijack-dns' && r.protocol === 'dns' && !r.inbound && !r.domain && !r.rule_set) {
+				continue;
+			}
+			if (r.action === 'hijack-dns' && r.inbound && type(r.inbound) === 'array' && length(r.inbound) === 1 && r.inbound[0] === 'dns-in') {
+				continue;
+			}
+			if (r.ip_version === 6 && r.action === 'reject' && !r.inbound && !r.outbound && !r.domain && !r.domain_suffix && !r.rule_set && !r.port && !r.protocol) {
 				continue;
 			}
 			if (!block_ads && matches_rule_set_map(r, ad_tag_set)) {
@@ -948,11 +1042,6 @@ export function adapt_full_profile(profile, opts) {
 				continue;
 			}
 			push(filtered_rules, r);
-			if (r.inbound && type(r.inbound) === 'array') {
-				for (let in_tag in r.inbound) {
-					if (in_tag === 'dns-in') has_dns_hijack = true;
-				}
-			}
 			if (r.action === 'reject' && r.port === 443 && r.network === 'udp') {
 				has_quic_reject = true;
 			}
@@ -962,19 +1051,22 @@ export function adapt_full_profile(profile, opts) {
 				}
 			}
 		}
-		p.route.rules = filtered_rules;
+
+		let ordered_rules = [
+			{ inbound: ['dns-in'], action: 'hijack-dns' },
+			{ action: 'sniff' },
+			{ protocol: 'dns', action: 'hijack-dns' }
+		];
 		if (!ipv6_proxy) {
-			unshift(p.route.rules, {
+			push(ordered_rules, {
 				ip_version: 6,
 				action: 'reject'
 			});
 		}
-		if (!has_dns_hijack) {
-			unshift(p.route.rules, {
-				inbound: ['dns-in'],
-				action: 'hijack-dns'
-			});
+		for (let r in filtered_rules) {
+			push(ordered_rules, r);
 		}
+		p.route.rules = ordered_rules;
 
 		// Prevent double-proxy stalls on iOS by disabling Apple Private Relay
 		if (!has_apple_reject) {
@@ -1141,6 +1233,9 @@ export function adapt_full_profile(profile, opts) {
 		} else if (!p.dns.strategy) {
 			p.dns.strategy = 'prefer_ipv4';
 		}
+		if (!p.dns.cache_capacity || int(p.dns.cache_capacity) <= 0 || int(p.dns.cache_capacity) > 4096) {
+			p.dns.cache_capacity = 4096;
+		}
 	}
 
 	// 4. Adapt Direct DNS to prevent local resolver loops on router
@@ -1180,10 +1275,26 @@ export function adapt_full_profile(profile, opts) {
 						}
 						if (ob.up_mbps !== null && ob.up_mbps <= 0) delete ob.up_mbps;
 						if (ob.down_mbps !== null && ob.down_mbps <= 0) delete ob.down_mbps;
+						if (ob.type === 'hysteria2') {
+							let sp = normalize_hy2_server_ports(ob.server_ports, ob.server_port);
+							if (length(sp) > 0) {
+								ob.server_ports = sp;
+								delete ob.server_port;
+								if (!ob.hop_interval) ob.hop_interval = '45s';
+							}
+						}
 					}
 					if (ob.server && index(ob.server, ':') >= 0) {
 						ipv6_tags[ob.tag] = true;
 					}
+				}
+			}
+		}
+		if (p.endpoints && type(p.endpoints) === 'array') {
+			for (let ep in p.endpoints) {
+				if (ep && ep.tag) {
+					valid_tags[ep.tag] = true;
+					push(leaf_tags, ep.tag);
 				}
 			}
 		}

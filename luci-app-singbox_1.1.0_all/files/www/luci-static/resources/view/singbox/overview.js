@@ -288,7 +288,10 @@ return view.extend({
 			if (!selectedTag || isSwitching) return;
 			isSwitching = true;
 			switchStatusSpan.style.color = '#3b82f6';
-			switchStatusSpan.innerHTML = '<span class="spinning"></span> ' + _('Switching to: ') + selectedTag + '...';
+			switchStatusSpan.replaceChildren(
+				E('span', { class: 'spinning' }),
+				document.createTextNode(' ' + _('Switching to: ') + selectedTag + '...')
+			);
 
 			sb.selectNode(selectedTag).then(function(res) {
 				isSwitching = false;
@@ -301,12 +304,15 @@ return view.extend({
 					statActiveNode.textContent = activeTag;
 				}
 				switchStatusSpan.style.color = '#10b981';
-				switchStatusSpan.innerHTML = '✓ ' + _('Active: ') + '<strong>' + activeTag + '</strong>';
+				switchStatusSpan.replaceChildren(
+					document.createTextNode('✓ ' + _('Active: ')),
+					E('strong', {}, activeTag)
+				);
 				ui.addNotification(null, E('p', {}, '✓ ' + _('Active node changed to: ') + activeTag), 'info');
 			}).catch(function(e) {
 				isSwitching = false;
 				switchStatusSpan.style.color = '#ef4444';
-				switchStatusSpan.innerHTML = '✗ ' + (e.message || e);
+				switchStatusSpan.textContent = '✗ ' + (e.message || e);
 				ui.addNotification(null, E('p', {}, e.message || e));
 			});
 		}

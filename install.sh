@@ -27,7 +27,7 @@ fi
 # 1. Install kernel modules & runtime dependencies (opkg or apk)
 if command -v apk >/dev/null 2>&1; then
 	echo "==> Detected apk package manager (OpenWrt 25.12+)"
-	if ! apk info -e curl ca-certificates kmod-nft-tproxy kmod-tun kmod-tcp-bbr kmod-sched conntrack ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode >/dev/null 2>&1; then
+	if ! apk info -e curl ca-certificates kmod-nft-tproxy kmod-tun kmod-tcp-bbr kmod-sched tc-tiny conntrack ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode >/dev/null 2>&1; then
 		apk update || true
 		apk add curl ca-certificates kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
 		apk add kmod-tcp-bbr kmod-sched tc-tiny conntrack 2>/dev/null || true
@@ -98,17 +98,26 @@ if [ "$NEED_CORE" -eq 1 ]; then
 	else
 		echo "==> Downloading Sing-box v${SB_VER} (${SB_ARCH})..."
 		CORE_TAR="/tmp/sing-box-core.tar.gz"
-		CORE_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-${SB_ARCH}.tar.gz"
+		ASSET_NAME="sing-box-${SB_VER}-${SB_ARCH}.tar.gz"
+		CORE_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/${ASSET_NAME}"
+		REL_API="https://api.github.com/repos/SagerNet/sing-box/releases/tags/v${SB_VER}"
 		rm -f "$CORE_TAR"
-		(curl -fsSL -k --max-time 120 -o "$CORE_TAR" "$CORE_URL" || curl -fsSL -4 -k --max-time 120 -o "$CORE_TAR" "$CORE_URL" || curl -fsSL -k --max-time 120 -o "$CORE_TAR" "https://ghfast.top/$CORE_URL" || curl -fsSL -4 -k --max-time 120 -o "$CORE_TAR" "https://ghfast.top/$CORE_URL" || wget -O "$CORE_TAR" "$CORE_URL") || true
+		EXPECTED_SHA256="$( (curl -fsSL --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API" || curl -fsSL -4 --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API") 2>/dev/null | tr '\n' ' ' | grep -oE "\"name\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"digest\"[[:space:]]*:[[:space:]]*\"sha256:[a-fA-F0-9]{64}\"" | grep -oE '[a-fA-F0-9]{64}' | head -n 1 | tr 'A-F' 'a-f' )"
+		(curl -fsSL --max-time 120 -o "$CORE_TAR" "$CORE_URL" || curl -fsSL -4 --max-time 120 -o "$CORE_TAR" "$CORE_URL" || wget -O "$CORE_TAR" "$CORE_URL") || true
 		if [ -s "$CORE_TAR" ]; then
+			ACTUAL_SHA256="$(sha256sum "$CORE_TAR" 2>/dev/null | awk '{print tolower($1)}')"
+			if [ -z "$EXPECTED_SHA256" ] || [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+				echo "[ERROR] Sing-box SHA256 verification failed (expected=${EXPECTED_SHA256:-none}, actual=${ACTUAL_SHA256:-none}). Aborting core replacement." >&2
+				rm -f "$CORE_TAR"
+				exit 1
+			fi
 			rm -rf /tmp/sb_core_extract && mkdir -p /tmp/sb_core_extract
 			tar -xzf "$CORE_TAR" -C /tmp/sb_core_extract
 			BIN_PATH="$(find /tmp/sb_core_extract -name sing-box -type f | head -n 1)"
 			if [ -n "$BIN_PATH" ]; then
 				cp "$BIN_PATH" /usr/bin/sing-box
 				chmod +x /usr/bin/sing-box
-				echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box"
+				echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box (SHA256 verified)"
 			fi
 			rm -rf "$CORE_TAR" /tmp/sb_core_extract
 		else
@@ -136,7 +145,7 @@ if [ -n "$LOCAL_TAR" ]; then
 else
 	TAR_URL="https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/luci-app-singbox.tar.gz"
 	echo "==> Fetching luci-app-singbox package from GitHub..."
-	curl -fsSL -k --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || curl -fsSL -4 -k --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL"
+	curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL" || wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$TAR_URL"
 fi
 
 cd "$TMP_DIR"

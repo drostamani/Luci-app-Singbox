@@ -97,3 +97,20 @@ export function parse_query(qs) {
 	}
 	return res;
 };
+
+export function is_safe_id(s) {
+	if (!s || type(s) !== 'string') return false;
+	let v = trim(s);
+	return length(v) > 0 && !!match(v, /^[A-Za-z0-9_]+$/);
+};
+
+export function is_safe_port(p) {
+	let s = trim('' + (p || ''));
+	if (!match(s, /^[0-9]+$/)) return false;
+	let n = int(s);
+	return n >= 1 && n <= 65535;
+};
+
+export function sh_escape(s) {
+	return replace('' + (s || ''), /'/g, "'\\''");
+};

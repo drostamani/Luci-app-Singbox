@@ -44,11 +44,23 @@ uci -q get firewall.wan_fwd_wan >/dev/null || {
 	uci set firewall.wan_fwd_wan.dest='wan'
 }
 uci set firewall.@zone[1].forward='ACCEPT' 2>/dev/null || true
+uci -q get firewall.singbox_inc >/dev/null || {
+	uci set firewall.singbox_inc=include
+	uci set firewall.singbox_inc.type='script'
+	uci set firewall.singbox_inc.path='/usr/share/singbox/firewall.include'
+	uci set firewall.singbox_inc.fw4_compatible='1'
+	uci set firewall.singbox_inc.enabled='1'
+}
 uci commit firewall
 
 if [ -d /usr/share/nftables.d ]; then
-	mkdir -p /usr/share/nftables.d/chain-pre/input
+	mkdir -p /usr/share/nftables.d/chain-pre/input /usr/share/nftables.d/chain-pre/forward
 	echo 'meta mark 0x2024 accept comment "!singbox: Bypass syn_flood for TPROXY packets"' > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+	cat << 'EOF' > /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft
+meta mark { 0x2024, 0x2025 } accept comment "!singbox: Bypass flow_offloading for TPROXY traffic"
+iifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN ingress"
+oifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN egress"
+EOF
 fi
 
 # Adaptive sysctl profile: prevent socket-buffer OOM on <=512MB boards while keeping 32MB BDP buffers on >512MB routers

@@ -3,6 +3,8 @@
 START=99
 STOP=10
 USE_PROCD=1
+EXTRA_COMMANDS="ready_hook"
+EXTRA_HELP="	ready_hook	Wait for sing-box readiness and enable output/dnsmasq"
 
 PROG=/usr/bin/sing-box
 CONF_DIR=/etc/singbox
@@ -78,6 +80,13 @@ cleanup_dnsmasq() {
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || killall -HUP dnsmasq 2>/dev/null
 }
 
+ready_hook() {
+	local mode="${1:-tproxy}"
+	local tproxy_port="${2:-1536}"
+	config_load singbox
+	spawn_ready_hook "$mode" "$tproxy_port"
+}
+
 start_service() {
 	config_load singbox
 	local enabled mode tproxy_port
@@ -93,7 +102,7 @@ start_service() {
 	modprobe sch_fq 2>/dev/null || true
 	[ -f /etc/sysctl.d/99-singbox.conf ] && sysctl -p /etc/sysctl.d/99-singbox.conf >/dev/null 2>&1 || true
 	if command -v tc >/dev/null 2>&1; then
-		for _if in $(ip -o link show up 2>/dev/null | awk -F: '$2 !~ /lo|tun/{gsub(/[@ ].*/,"",$2); print $2}'); do
+		for _if in $(ip -o link show up 2>/dev/null | awk -F: '{gsub(/^ +/,"",$2); gsub(/[@ ].*/,"",$2); if($2 != "" && $2 != "lo" && $2 !~ /^tun/) print $2}'); do
 			tc qdisc replace dev "$_if" root fq 2>/dev/null || true
 		done
 	fi
@@ -118,26 +127,30 @@ start_service() {
 	sh /usr/share/singbox/firewall.include start-base "$mode" "$tproxy_port"
 	awk '{printf "%d", $1}' /proc/uptime > /var/run/singbox_start_ts 2>/dev/null || true
 
-	local mem_kb sb_env
-	mem_kb="$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
-	# Prevent virtio/NAT UDP GSO burst drops and QUIC upload pacing stalls; cap Go heap only on <=512MB boards
-	if [ "${mem_kb:-0}" -gt 0 ] && [ "${mem_kb:-0}" -le 524288 ]; then
-		sb_env="QUIC_GO_DISABLE_GSO=true GOMEMLIMIT=90MiB"
+	local mem_kb gc_percent mem_limit sb_env
+	mem_kb="$(awk '/MemTotal/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+	case "$mem_kb" in ''|*[!0-9]*) mem_kb=0 ;; esac
+	# Prevent virtio/NAT UDP GSO burst drops and QUIC upload pacing stalls; apply tiered Go GC/memory budget for all RAM tiers
+	if [ "$mem_kb" -le 524288 ]; then
+		gc_percent=25
+		mem_limit="90MiB"
+	elif [ "$mem_kb" -le 1572864 ]; then
+		gc_percent=30
+		mem_limit="160MiB"
 	else
-		sb_env="QUIC_GO_DISABLE_GSO=true"
+		gc_percent=30
+		mem_limit="220MiB"
 	fi
+	sb_env="QUIC_GO_DISABLE_GSO=true GOGC=${gc_percent} GOMEMLIMIT=${mem_limit}"
 
 	procd_open_instance singbox
-	procd_set_param command $PROG run -c $CONF_FILE
+	procd_set_param command /bin/sh -c '(/etc/init.d/singbox ready_hook "$1" "$2" </dev/null >/dev/null 2>&1 &); exec /usr/bin/sing-box run -c "$3"' _ "$mode" "$tproxy_port" "$CONF_FILE"
 	procd_set_param env $sb_env
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_set_param limits nofile="1048576 1048576"
 	procd_close_instance
-
-	# Wait asynchronously for procd to spawn sing-box & bind sockets before enabling router output hook & Dnsmasq
-	spawn_ready_hook "$mode" "$tproxy_port"
 }
 
 stop_service() {
@@ -145,15 +158,8 @@ stop_service() {
 	old_pid="$(cat /var/run/singbox_ready.pid 2>/dev/null || true)"
 	[ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
 	rm -f /var/run/singbox_ready.pid
-	config_load singbox
-	local enabled
-	config_get_bool enabled main enabled 0
-	if [ "$enabled" -eq 0 ]; then
-		cleanup_dnsmasq
-		sh /usr/share/singbox/firewall.include cleanup
-	else
-		sh /usr/share/singbox/firewall.include stop
-	fi
+	cleanup_dnsmasq
+	sh /usr/share/singbox/firewall.include cleanup
 	while ip rule del lookup 2022 2>/dev/null; do :; done
 	while ip -6 rule del lookup 2022 2>/dev/null; do :; done
 	ip route flush table 2022 2>/dev/null
