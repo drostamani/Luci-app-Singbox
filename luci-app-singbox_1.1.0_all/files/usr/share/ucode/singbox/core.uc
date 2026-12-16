@@ -30,6 +30,39 @@ function uci_get_port(sec, opt, def_val) {
 	return util.is_safe_port(v) ? v : def_val;
 }
 
+function get_clash_runtime_meta() {
+	let clash_port = uci_get_port('main', 'clash_api_port', '9090');
+	let secret = '';
+	let selector_tag = 'proxy';
+	let conf = util.read_json('/tmp/singbox/config.json');
+	if (type(conf) === 'object') {
+		if (type(conf.experimental) === 'object' && type(conf.experimental.clash_api) === 'object') {
+			if (conf.experimental.clash_api.secret) {
+				secret = '' + conf.experimental.clash_api.secret;
+			}
+		}
+		if (type(conf.outbounds) === 'array') {
+			let first_sel = '';
+			for (let ob in conf.outbounds) {
+				if (ob && ob.type === 'selector' && ob.tag) {
+					if (ob.tag === 'proxy') {
+						first_sel = 'proxy';
+						break;
+					}
+					if (length(first_sel) === 0) first_sel = '' + ob.tag;
+				}
+			}
+			if (length(first_sel) > 0) selector_tag = first_sel;
+		}
+	}
+	return { port: clash_port, secret: secret, selector_tag: selector_tag };
+}
+
+function clash_auth_flag(secret) {
+	if (!secret || length(secret) === 0) return ' ';
+	return " -H 'Authorization: Bearer " + util.sh_escape(secret) + "' ";
+}
+
 function now_ms() {
 	let raw = util.read_file('/proc/uptime');
 	if (raw) {
@@ -449,8 +482,14 @@ export function generate_active_config(default_node) {
 
 	let nodes = get_active_nodes();
 	let dns_cfg = get_dns_settings();
+	let tproxy_port = int(uci_get_port('main', 'tproxy_port', '1536'));
+	let mixed_port = int(uci_get_port('main', 'mixed_port', '2080'));
+	let clash_port = int(uci_get_port('main', 'clash_api_port', '9090'));
 	let conf = gen.generate_config({
 		nodes: nodes,
+		tproxy_port: tproxy_port,
+		mixed_port: mixed_port,
+		clash_api_port: clash_port,
 		bypass_iran: feat.bypass_iran,
 		block_ads: feat.block_ads,
 		default_node: target_node,
@@ -460,6 +499,7 @@ export function generate_active_config(default_node) {
 		log_enabled: feat.log_enabled,
 		has_ipv6: ipv6_ok,
 		ipv6_proxy: feat.ipv6_proxy,
+		disable_fakeip: feat.disable_fakeip,
 		wan_dns: wan_dns,
 		ntp_servers: ntp_servers,
 		remote_dns: dns_cfg.remote_dns,
@@ -474,39 +514,67 @@ export function generate_active_config(default_node) {
 	return { full_profile: false, path: '/tmp/singbox/config.json' };
 };
 
+function selector_tags_match(prev_conf, cur_conf, selector_tag) {
+	if (type(prev_conf) !== 'object' || type(cur_conf) !== 'object') return false;
+	if (type(prev_conf.outbounds) !== 'array' || type(cur_conf.outbounds) !== 'array') return false;
+	let find_sel = function(c) {
+		for (let ob in c.outbounds) {
+			if (ob && ob.type === 'selector' && ob.tag === selector_tag) return ob;
+		}
+		return null;
+	};
+	let ps = find_sel(prev_conf);
+	let cs = find_sel(cur_conf);
+	if (!ps || !cs || type(ps.outbounds) !== 'array' || type(cs.outbounds) !== 'array') return false;
+	if (length(ps.outbounds) !== length(cs.outbounds)) return false;
+	for (let i = 0; i < length(ps.outbounds); i++) {
+		if (ps.outbounds[i] !== cs.outbounds[i]) return false;
+	}
+	return true;
+}
+
 export function select_node(tag) {
 	if (!tag) return { success: false, error: 'Empty tag' };
 	let safe_tag = trim(tag);
-	let res = generate_active_config(safe_tag);
+	let prev_conf = util.read_json('/tmp/singbox/config.json');
+	generate_active_config(safe_tag);
 
-	let resolved_tag = safe_tag;
-	if (safe_tag === 'auto') {
-		let cur_conf = util.read_json('/tmp/singbox/config.json');
-		resolved_tag = resolve_auto_tag_from_conf(cur_conf);
-	}
+	let cur_conf = util.read_json('/tmp/singbox/config.json');
+	let auto_tag = resolve_auto_tag_from_conf(cur_conf);
+	let is_auto = (safe_tag === 'auto' || safe_tag === auto_tag);
+	let uci_tag = is_auto ? 'auto' : safe_tag;
+	let resolved_tag = is_auto ? auto_tag : safe_tag;
 
-	let escaped_tag = replace(resolved_tag, /'/g, "'\\''");
+	let escaped_tag = util.sh_escape(uci_tag);
 	util.exec_cmd("uci set singbox.main.current_node='" + escaped_tag + "'; uci commit singbox");
 
-	let feat = get_features();
 	let st = get_service_status();
-	let clash_port = util.is_safe_port(feat.clash_port) ? feat.clash_port : '9090';
-	if (res.full_profile && st.running) {
+	let meta = get_clash_runtime_meta();
+	let auth_hdr = clash_auth_flag(meta.secret);
+	let can_hot_switch = st.running && selector_tags_match(prev_conf, cur_conf, meta.selector_tag);
+	let hot_switched = false;
+
+	if (can_hot_switch) {
 		let put_data = sprintf('%J', { name: resolved_tag });
-		let http_code = trim(util.exec_cmd("curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 -X PUT -H 'Content-Type: application/json' -d '" + util.sh_escape(put_data) + "' http://127.0.0.1:" + clash_port + "/proxies/proxy 2>/dev/null"));
+		let put_url = 'http://127.0.0.1:' + meta.port + '/proxies/' + url_encode(meta.selector_tag);
+		let http_code = trim(util.exec_cmd("curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 -X PUT" + auth_hdr + "-H 'Content-Type: application/json' -d '" + util.sh_escape(put_data) + "' '" + put_url + "' 2>/dev/null"));
 
 		if (substr(http_code, 0, 1) === '2') {
+			hot_switched = true;
 			// Immediately sever stale connections & flush DNS caches cleanly
-			util.exec_cmd("curl -s --connect-timeout 2 -X DELETE http://127.0.0.1:" + clash_port + "/connections 2>/dev/null; " +
-				"curl -s --connect-timeout 2 -X POST http://127.0.0.1:" + clash_port + "/dns/flush 2>/dev/null; " +
+			util.exec_cmd("curl -s --connect-timeout 2 -X DELETE" + auth_hdr + "'http://127.0.0.1:" + meta.port + "/connections' 2>/dev/null; " +
+				"curl -s --connect-timeout 2 -X POST" + auth_hdr + "'http://127.0.0.1:" + meta.port + "/dns/flush' 2>/dev/null; " +
 				"killall -HUP dnsmasq 2>/dev/null");
-		} else {
+		}
+	}
+
+	if (!hot_switched) {
+		let enabled = uci_get_opt('main', 'enabled', '0');
+		if (st.running || enabled === '1') {
 			service_action('restart');
 		}
-	} else if (!res.full_profile) {
-		service_action('restart');
 	}
-	return { success: true, current_node: resolved_tag };
+	return { success: true, current_node: resolved_tag, uci_node: uci_tag, hot_switched: hot_switched };
 };
 
 function apply_ipv6_lan_state(enable) {
@@ -1540,13 +1608,6 @@ export function update_subscription(url, profile_sec, update_route, force_activa
 		let res = apply_config_and_restart(cur_node, prev_raw, prev_nodes, prev_cfg);
 		if (!res.success) return res;
 		tunnel_restarted = true;
-	} else {
-		let st = get_service_status();
-		if (st.running && is_scheduled !== true) {
-			service_action('restart');
-			tunnel_restarted = true;
-		}
-		flush_network_caches();
 	}
 
 	return {
@@ -1558,7 +1619,7 @@ export function update_subscription(url, profile_sec, update_route, force_activa
 		update_route: safe_route,
 		activated: should_apply,
 		tunnel_restarted: tunnel_restarted,
-		dns_flushed: true
+		dns_flushed: tunnel_restarted
 	};
 };
 
@@ -1739,6 +1800,9 @@ export function save_profile_content(profile_sec, content) {
 			let dns_cfg = get_dns_settings();
 			test_conf = gen.generate_config({
 				nodes: parsed.nodes,
+				tproxy_port: int(uci_get_port('main', 'tproxy_port', '1536')),
+				mixed_port: int(uci_get_port('main', 'mixed_port', '2080')),
+				clash_api_port: int(uci_get_port('main', 'clash_api_port', '9090')),
 				bypass_iran: feat.bypass_iran,
 				block_ads: feat.block_ads,
 				default_node: feat.current_node,
@@ -1748,6 +1812,7 @@ export function save_profile_content(profile_sec, content) {
 				log_enabled: feat.log_enabled,
 				has_ipv6: ipv6_ok,
 				ipv6_proxy: feat.ipv6_proxy,
+				disable_fakeip: feat.disable_fakeip,
 				wan_dns: detect_wan_dns(),
 				ntp_servers: get_ntp_servers(),
 				remote_dns: dns_cfg.remote_dns,
@@ -1878,8 +1943,6 @@ export function update_all_profiles(update_route) {
 	let prev_nodes = util.read_file('/etc/singbox/nodes.json');
 	let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
-	let merged_nodes = [];
-	let seen_tags = {};
 	let active_parsed = null;
 	let results = [];
 	let updated = 0;
@@ -1897,46 +1960,40 @@ export function update_all_profiles(update_route) {
 		}
 		updated++;
 		save_profile_raw(p.id, parsed.raw_body);
+		util.exec_cmd('mkdir -p /tmp/singbox');
+		util.write_file('/tmp/singbox/sub_ts_' + p.id, now_ts);
 		util.exec_cmd("uci set singbox." + p.id + ".node_count='" + length(parsed.nodes) + "'; " +
 			"uci set singbox." + p.id + ".last_update='" + now_str + "'; " +
 			"uci set singbox." + p.id + ".last_update_ts='" + now_ts + "'; uci commit singbox");
 
 		if (p.id === active_id || (!active_parsed && length(active_id) === 0)) {
 			active_parsed = parsed;
-			active_id = p.id;
-		}
-		for (let ob in parsed.nodes) {
-			if (ob && ob.tag) {
-				let final_tag = ob.tag;
-				if (seen_tags[final_tag]) {
-					final_tag = ob.tag + ' [' + p.name + ']';
-					if (seen_tags[final_tag]) continue;
-					ob.tag = final_tag;
-				}
-				seen_tags[final_tag] = true;
-				push(merged_nodes, ob);
-			}
+			if (length(active_id) === 0) active_id = p.id;
 		}
 		push(results, { name: p.name, success: true, count: length(parsed.nodes), route_used: parsed.route_used });
 	}
 
-	if (updated === 0 || length(merged_nodes) === 0) {
+	if (updated === 0) {
 		return { success: false, error: 'Failed to update any subscription profile.', results: results };
 	}
 
-	// Keep active full-JSON profile rules/routing pure instead of mixing nodes across unrelated profiles
-	let final_count = length(merged_nodes);
-	if (active_parsed && active_parsed.is_full) {
-		util.write_file('/etc/singbox/profile_raw.json', active_parsed.raw_body);
+	let final_count = 0;
+	let tunnel_restarted = false;
+	if (active_parsed) {
+		if (active_parsed.is_full) {
+			util.write_file('/etc/singbox/profile_raw.json', active_parsed.raw_body);
+		} else {
+			util.exec_cmd('rm -f /etc/singbox/profile_raw.json');
+		}
 		util.write_json('/etc/singbox/nodes.json', active_parsed.nodes);
 		final_count = length(active_parsed.nodes);
-	} else {
-		util.exec_cmd('rm -f /etc/singbox/profile_raw.json');
-		util.write_json('/etc/singbox/nodes.json', merged_nodes);
-	}
 
-	let res = apply_config_and_restart(cur_node, prev_raw, prev_nodes, prev_cfg);
-	if (!res.success) return res;
+		let res = apply_config_and_restart(cur_node, prev_raw, prev_nodes, prev_cfg);
+		if (!res.success) return res;
+		tunnel_restarted = true;
+	} else {
+		final_count = length(get_active_nodes());
+	}
 
 	return {
 		success: true,
@@ -1945,8 +2002,8 @@ export function update_all_profiles(update_route) {
 		total_profiles: length(targets),
 		count: final_count,
 		results: results,
-		tunnel_restarted: true,
-		dns_flushed: true
+		tunnel_restarted: tunnel_restarted,
+		dns_flushed: tunnel_restarted
 	};
 };
 
@@ -2053,6 +2110,9 @@ export function delete_profile(name) {
 				let dns_cfg = get_dns_settings();
 				let conf = gen.generate_config({
 					nodes: [],
+					tproxy_port: int(uci_get_port('main', 'tproxy_port', '1536')),
+					mixed_port: int(uci_get_port('main', 'mixed_port', '2080')),
+					clash_api_port: int(uci_get_port('main', 'clash_api_port', '9090')),
 					bypass_iran: feat.bypass_iran,
 					block_ads: feat.block_ads,
 					default_node: 'direct',
@@ -2060,6 +2120,7 @@ export function delete_profile(name) {
 					tun_stack: feat.tun_stack,
 					has_ipv6: has_global_ipv6(),
 					ipv6_proxy: feat.ipv6_proxy,
+					disable_fakeip: feat.disable_fakeip,
 					wan_dns: detect_wan_dns(),
 					ntp_servers: get_ntp_servers(),
 					remote_dns: dns_cfg.remote_dns,
@@ -2094,11 +2155,12 @@ export function test_node_latency(tag, server, port) {
 
 	let tcp_curl_direct = function(host, tcp_port) {
 		if (!host || !tcp_port || !match(host, /^[A-Za-z0-9.\-:\[\]]+$/)) return -1;
-		let target_h = (index(host, ':') >= 0 && substr(host, 0, 1) !== '[') ? ('[' + host + ']') : host;
+		let clean_h = replace(trim('' + host), /^\[|\]$/g, '');
+		let target_h = (index(clean_h, ':') >= 0) ? ('[' + clean_h + ']') : clean_h;
 		let p_num = int(tcp_port);
 		if (p_num <= 0 || p_num > 65535) return -1;
-		let res_flag = direct_resolve_flag(host, p_num);
-		let cmd = direct_cmd("curl -s" + res_flag + "--noproxy '*' --connect-timeout 2 --max-time 2 -o /dev/null -w '%{exitcode} %{time_connect}' 'http://" + target_h + ":" + p_num + "/' 2>/dev/null") + " || true";
+		let res_flag = direct_resolve_flag(clean_h, p_num);
+		let cmd = direct_cmd("curl -s -g" + res_flag + "--noproxy '*' --connect-timeout 2 --max-time 2 -o /dev/null -w '%{exitcode} %{time_connect}' 'http://" + target_h + ":" + p_num + "/' 2>/dev/null") + " || true";
 		let res = trim(util.exec_cmd(cmd));
 		let cols = split(res, /\s+/);
 		if (length(cols) >= 2) {
@@ -2237,10 +2299,12 @@ export function test_node_latency(tag, server, port) {
 	}
 
 	// Proxy Node Latency mode (used by Nodes tab)
-	// Method 1: Clash API via Sing-Box Core (:9090) if active
+	// Method 1: Clash API via Sing-Box Core (dynamic clash_api_port + optional secret) if active
 	if (tag) {
+		let meta = get_clash_runtime_meta();
+		let auth_hdr = clash_auth_flag(meta.secret);
 		let enc = url_encode(tag);
-		let cmd = "curl -s -m 3 'http://127.0.0.1:9090/proxies/" + enc + "/delay?url=https://cp.cloudflare.com/generate_204&timeout=2500'";
+		let cmd = "curl -s -m 3" + auth_hdr + "'http://127.0.0.1:" + meta.port + "/proxies/" + enc + "/delay?url=https://cp.cloudflare.com/generate_204&timeout=2500'";
 		let out = util.exec_cmd(cmd);
 		if (out) {
 			let m = match(out, /"delay"\s*:\s*([0-9]+)/);
@@ -2253,23 +2317,25 @@ export function test_node_latency(tag, server, port) {
 		}
 	}
 
-	// Method 2: Fallback to direct ICMP ping if server is available
+	// Method 2: Fallback to direct ICMP ping if server is available (if nobody ICMP socket is restricted, fall through to TCP)
 	if (server) {
-		let ping_cmd = "sh -c 'ping -c 1 -W 2 \"$1\" 2>&1' -- '" + replace(server, "'", "'\\''") + "'";
-		let ping_out = util.exec_cmd(ping_cmd);
-		if (ping_out && index(ping_out, '(198.18.') < 0 && index(ping_out, '(198.19.') < 0) {
-			let pm = match(ping_out, /time=([0-9\.]+)\s*ms/);
-			if (pm && pm[1]) {
-				let d = int(pm[1]);
-				if (d > 0) {
-					return { tag: tag, delay: d };
+		let clean_srv = replace(trim('' + server), /^\[|\]$/g, '');
+		if (length(clean_srv) > 0 && match(clean_srv, /^[A-Za-z0-9.\-:]+$/)) {
+			let ping_bin = (index(clean_srv, ':') >= 0) ? 'ping -6' : 'ping';
+			let ping_cmd = direct_cmd(ping_bin + " -c 1 -W 2 '" + util.sh_escape(clean_srv) + "' 2>&1") + " || true";
+			let ping_out = util.exec_cmd(ping_cmd);
+			if (ping_out && index(ping_out, '(198.18.') < 0 && index(ping_out, '(198.19.') < 0) {
+				let pm = match(ping_out, /time=([0-9\.]+)\s*ms/);
+				if (pm && pm[1]) {
+					let d = int(pm[1]);
+					return { tag: tag, delay: (d > 0 ? d : 1) };
 				}
 			}
 		}
 
 		// Method 3: Fallback to TCP connect check via curl (BusyBox nc lacks -z/-w)
 		if (port) {
-			let tcp_dt = tcp_curl_direct(server, port);
+			let tcp_dt = tcp_curl_direct(clean_srv, port);
 			if (tcp_dt > 0) {
 				return { tag: tag, delay: tcp_dt };
 			}

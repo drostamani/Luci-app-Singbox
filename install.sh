@@ -4,7 +4,7 @@
 # Architectures: x86_64, aarch64/arm64, armv7, armv6, mips, mipsel, mips64, riscv64, i386
 set -e
 
-APP_VER="1.0.0"
+APP_VER="1.1.0"
 SB_VER="1.14.8"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
@@ -27,9 +27,9 @@ fi
 # 1. Install kernel modules & runtime dependencies (opkg or apk)
 if command -v apk >/dev/null 2>&1; then
 	echo "==> Detected apk package manager (OpenWrt 25.12+)"
-	if ! apk info -e curl ca-certificates kmod-nft-tproxy kmod-tun kmod-tcp-bbr kmod-sched tc-tiny conntrack ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode >/dev/null 2>&1; then
+	if ! apk info -e curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun kmod-tcp-bbr kmod-sched tc-tiny conntrack ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode >/dev/null 2>&1; then
 		apk update || true
-		apk add curl ca-certificates kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
+		apk add curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
 		apk add kmod-tcp-bbr kmod-sched tc-tiny conntrack 2>/dev/null || true
 	else
 		echo "==> Required runtime packages & kernel modules already installed."
@@ -37,12 +37,12 @@ if command -v apk >/dev/null 2>&1; then
 elif command -v opkg >/dev/null 2>&1; then
 	echo "==> Detected opkg package manager (OpenWrt 21.02 - 24.10)"
 	MISSING_OPKG=0
-	for pkg in curl ca-bundle kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
+	for pkg in curl ca-bundle ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
 		opkg status "$pkg" 2>/dev/null | grep -q "Status:.*installed" || { MISSING_OPKG=1; break; }
 	done
 	if [ "$MISSING_OPKG" -eq 1 ]; then
 		opkg update || true
-		opkg install curl ca-bundle kmod-nft-tproxy kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
+		opkg install curl ca-bundle ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
 		opkg install kmod-tcp-bbr kmod-sched tc conntrack 2>/dev/null || true
 	else
 		opkg install kmod-tcp-bbr kmod-sched tc conntrack 2>/dev/null || true

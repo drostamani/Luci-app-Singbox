@@ -31,7 +31,9 @@ modprobe sch_fq 2>/dev/null || true
 sysctl -p /etc/sysctl.d/99-singbox.conf >/dev/null 2>&1 || true
 
 echo "==> Running post-install provision..."
-/etc/uci-defaults/99_singbox || true
+if /etc/uci-defaults/99_singbox; then
+	rm -f /etc/uci-defaults/99_singbox
+fi || true
 
 echo "==> Flushing LuCI cache & reloading services..."
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true

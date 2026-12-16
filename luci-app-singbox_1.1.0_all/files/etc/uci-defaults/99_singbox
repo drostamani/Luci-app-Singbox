@@ -17,7 +17,8 @@ if ! uci -q get firewall.singbox >/dev/null; then
 	uci add_list firewall.singbox.device='tun0'
 fi
 uci set firewall.singbox.mtu_fix='1' 2>/dev/null || true
-uci set firewall.@zone[0].mtu_fix='1' 2>/dev/null || true
+LAN_ZONE_SEC="$(uci show firewall 2>/dev/null | awk -F. '/\.name='\''lan'\''$/{print $2; exit}')"
+[ -n "$LAN_ZONE_SEC" ] && uci set "firewall.${LAN_ZONE_SEC}.mtu_fix='1'" 2>/dev/null || uci set firewall.@zone[0].mtu_fix='1' 2>/dev/null || true
 uci -q get firewall.singbox_fwd_lan >/dev/null || {
 	uci set firewall.singbox_fwd_lan=forwarding
 	uci set firewall.singbox_fwd_lan.src='lan'
@@ -38,12 +39,6 @@ uci -q get firewall.singbox_fwd_wan_in >/dev/null || {
 	uci set firewall.singbox_fwd_wan_in.src='singbox'
 	uci set firewall.singbox_fwd_wan_in.dest='wan'
 }
-uci -q get firewall.wan_fwd_wan >/dev/null || {
-	uci set firewall.wan_fwd_wan=forwarding
-	uci set firewall.wan_fwd_wan.src='wan'
-	uci set firewall.wan_fwd_wan.dest='wan'
-}
-uci set firewall.@zone[1].forward='ACCEPT' 2>/dev/null || true
 uci -q get firewall.singbox_inc >/dev/null || {
 	uci set firewall.singbox_inc=include
 	uci set firewall.singbox_inc.type='script'

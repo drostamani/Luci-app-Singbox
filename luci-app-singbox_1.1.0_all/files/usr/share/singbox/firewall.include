@@ -264,6 +264,20 @@ stop_nft() {
 	ip -6 route flush table $TABLE 2>/dev/null
 }
 
+port_is_listening() {
+	local p="$1"
+	if command -v ss >/dev/null 2>&1; then
+		ss -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+	fi
+	if command -v netstat >/dev/null 2>&1; then
+		netstat -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+	fi
+	local hex_p
+	hex_p="$(printf '%04X' "$p" 2>/dev/null)"
+	[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && $4=="0A" && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && return 0
+	return 1
+}
+
 case "$ACTION" in
 	start-base)
 		stop_nft
@@ -275,7 +289,7 @@ case "$ACTION" in
 	start)
 		stop_nft
 		start_nft
-		if [ "$MODE" = "tproxy" ] && netstat -tlpn 2>/dev/null | grep -qE "[:.]${PORT}[[:space:]]"; then
+		if [ "$MODE" = "tproxy" ] && port_is_listening "$PORT"; then
 			enable_output_hook
 		fi
 		;;

@@ -16,6 +16,8 @@ export function generate_config(opts) {
 	let default_tun_stack = (mem_prof.mem_mb <= 0 || mem_prof.mem_mb <= 128) ? 'system' : 'mixed';
 	let tun_stack = (options.tun_stack === 'system' || options.tun_stack === 'mixed' || options.tun_stack === 'gvisor') ? options.tun_stack : default_tun_stack;
 	let ntp_domains = parser.collect_ntp_domains(options.ntp_servers);
+	let dns_hijack = (options.dns_hijack !== false && options.dns_hijack !== 0 && options.dns_hijack !== '0');
+	let disable_fakeip = (options.disable_fakeip !== false && options.disable_fakeip !== 0 && options.disable_fakeip !== '0');
 
 	let inbounds = [
 		{
@@ -230,12 +232,14 @@ export function generate_config(opts) {
 		},
 		{
 			action: 'sniff'
-		},
-		{
-			protocol: 'dns',
-			action: 'hijack-dns'
 		}
 	];
+	if (dns_hijack) {
+		push(rules, {
+			protocol: 'dns',
+			action: 'hijack-dns'
+		});
+	}
 
 	if (!ipv6_proxy && options.dns_strategy !== 'prefer_ipv6') {
 		push(rules, {
@@ -403,67 +407,104 @@ export function generate_config(opts) {
 		server: 'direct-dns'
 	});
 
+	if (!disable_fakeip) {
+		push(dns_rules, {
+			query_type: ipv6_proxy ? ['A', 'AAAA'] : ['A'],
+			server: 'fakeip'
+		});
+	}
+
+	let is_ip_literal = function(h) {
+		return !!match(h, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) || index(h, ':') >= 0;
+	};
+
+	let parse_dns_server_spec = function(raw_val, srv_tag, is_remote) {
+		let v = trim('' + (raw_val || ''));
+		let scheme = '';
+		let sm = match(v, /^([a-zA-Z0-9]+):\/\//);
+		if (sm && length(sm) > 1) {
+			scheme = lc(sm[1]);
+			v = substr(v, length(sm[0]));
+		}
+
+		let path = '/dns-query';
+		let slash_pos = index(v, '/');
+		let host_port = v;
+		if (slash_pos >= 0) {
+			host_port = substr(v, 0, slash_pos);
+			let p_str = substr(v, slash_pos);
+			if (length(p_str) > 0) path = p_str;
+		}
+
+		let host = '';
+		let port = 0;
+		if (substr(host_port, 0, 1) === '[') {
+			let rb = index(host_port, ']');
+			if (rb > 0) {
+				host = substr(host_port, 1, rb - 1);
+				let after_rb = substr(host_port, rb + 1);
+				if (substr(after_rb, 0, 1) === ':') port = int(substr(after_rb, 1));
+			}
+		} else {
+			let first_c = index(host_port, ':');
+			let last_c = rindex(host_port, ':');
+			if (first_c >= 0 && first_c === last_c) {
+				host = substr(host_port, 0, last_c);
+				port = int(substr(host_port, last_c + 1));
+			} else {
+				host = host_port;
+			}
+		}
+		if (length(host) === 0) host = '1.1.1.1';
+
+		if (length(scheme) === 0) {
+			scheme = is_remote ? 'https' : 'udp';
+		} else if (scheme === 'http') {
+			scheme = 'https';
+		}
+
+		let srv = {
+			tag: srv_tag,
+			type: scheme,
+			server: host
+		};
+		if (scheme === 'https' || scheme === 'h3') {
+			srv.server_port = (port > 0) ? port : 443;
+			srv.path = path;
+		} else if (scheme === 'tls' || scheme === 'quic') {
+			srv.server_port = (port > 0) ? port : 853;
+		} else if (scheme === 'tcp' || scheme === 'udp') {
+			srv.server_port = (port > 0) ? port : 53;
+		} else {
+			srv.type = 'udp';
+			srv.server_port = (port > 0) ? port : 53;
+		}
+
+		if (is_remote) {
+			srv.detour = 'proxy';
+		}
+
+		if (srv.type === 'https' || srv.type === 'h3' || srv.type === 'tls' || srv.type === 'quic') {
+			if (!is_ip_literal(host)) {
+				srv.domain_resolver = is_remote ? 'direct-dns' : 'ntp-dns';
+				srv.tls = {
+					enabled: true,
+					server_name: host
+				};
+			}
+		}
+
+		return srv;
+	};
+
 	let dns_servers = [];
 
-	// 1. Remote DNS (DoH for proxy resolution)
+	// 1. Remote DNS (DoH / DoT / DoQ / H3 / UDP / TCP for proxy resolution)
 	let remote_dns_val = options.remote_dns || 'https://1.1.1.1/dns-query';
 	if (options.custom_remote_dns && length(trim(options.custom_remote_dns)) > 0) {
 		remote_dns_val = trim(options.custom_remote_dns);
 	}
-
-	if (match(remote_dns_val, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)) {
-		remote_dns_val = 'https://' + remote_dns_val + '/dns-query';
-	}
-
-	let remote_dns_server = {
-		tag: 'remote-dns',
-		type: 'https',
-		server: '1.1.1.1',
-		server_port: 443,
-		path: '/dns-query',
-		detour: 'proxy',
-		domain_resolver: 'direct-dns'
-	};
-
-	if (index(remote_dns_val, 'http') === 0) {
-		let clean = replace(remote_dns_val, /^https?:\/\//, '');
-		let p_path = split(clean, '/');
-		let host_port = p_path[0];
-		let path = length(p_path) > 1 ? ('/' + join('/', slice(p_path, 1))) : '/dns-query';
-		let hp = split(host_port, ':');
-		let host = hp[0];
-		let port = length(hp) > 1 ? int(hp[1]) : 443;
-		remote_dns_server.server = host;
-		remote_dns_server.server_port = port;
-		remote_dns_server.path = path;
-		remote_dns_server.type = 'https';
-		if (!match(host, /^[0-9\.]+$/) && !match(host, /^[0-9a-fA-F:]+$/)) {
-			remote_dns_server.tls = {
-				enabled: true,
-				server_name: host
-			};
-		}
-	} else if (index(remote_dns_val, 'udp://') === 0) {
-		let clean = replace(remote_dns_val, /^udp:\/\//, '');
-		let p = split(clean, ':');
-		remote_dns_server.type = 'udp';
-		remote_dns_server.server = p[0];
-		remote_dns_server.server_port = length(p) > 1 ? int(p[1]) : 53;
-		delete remote_dns_server.path;
-	} else if (index(remote_dns_val, 'tcp://') === 0) {
-		let clean = replace(remote_dns_val, /^tcp:\/\//, '');
-		let p = split(clean, ':');
-		remote_dns_server.type = 'tcp';
-		remote_dns_server.server = p[0];
-		remote_dns_server.server_port = length(p) > 1 ? int(p[1]) : 53;
-		delete remote_dns_server.path;
-	} else if (length(remote_dns_val) > 0) {
-		let p = split(remote_dns_val, ':');
-		remote_dns_server.type = 'udp';
-		remote_dns_server.server = p[0];
-		remote_dns_server.server_port = length(p) > 1 ? int(p[1]) : 53;
-		delete remote_dns_server.path;
-	}
+	let remote_dns_server = parse_dns_server_spec(remote_dns_val, 'remote-dns', true);
 	push(dns_servers, remote_dns_server);
 
 	// 2. Direct DNS (Domestic & local via direct WAN)
@@ -471,13 +512,6 @@ export function generate_config(opts) {
 	if (options.custom_direct_dns && length(trim(options.custom_direct_dns)) > 0) {
 		direct_dns_val = trim(options.custom_direct_dns);
 	}
-
-	let direct_dns_server = {
-		tag: 'direct-dns',
-		type: 'udp',
-		server: '1.1.1.1',
-		server_port: 53
-	};
 
 	let wan_udp_ip = options.wan_dns || '';
 	if (length(wan_udp_ip) === 0) {
@@ -505,16 +539,16 @@ export function generate_config(opts) {
 	}
 	if (length(wan_udp_ip) === 0) wan_udp_ip = '1.1.1.1';
 
+	let direct_dns_server = null;
 	if (direct_dns_val === 'local' || direct_dns_val === 'Local' || direct_dns_val === 'wan' || direct_dns_val === 'WAN') {
-		direct_dns_server.server = wan_udp_ip;
-		direct_dns_server.type = 'udp';
-		direct_dns_server.server_port = 53;
+		direct_dns_server = {
+			tag: 'direct-dns',
+			type: 'udp',
+			server: wan_udp_ip,
+			server_port: 53
+		};
 	} else {
-		let clean_direct = replace(direct_dns_val, /^udp:\/\//, '');
-		let p = split(clean_direct, ':');
-		direct_dns_server.type = 'udp';
-		direct_dns_server.server = p[0];
-		direct_dns_server.server_port = length(p) > 1 ? int(p[1]) : 53;
+		direct_dns_server = parse_dns_server_spec(direct_dns_val, 'direct-dns', false);
 	}
 	push(dns_servers, direct_dns_server);
 	push(dns_servers, {
@@ -523,9 +557,18 @@ export function generate_config(opts) {
 		server: wan_udp_ip,
 		server_port: 53
 	});
+	if (!disable_fakeip) {
+		let fakeip_srv = {
+			tag: 'fakeip',
+			type: 'fakeip',
+			inet4_range: '198.18.0.0/15'
+		};
+		if (ipv6_proxy) fakeip_srv.inet6_range = 'fc00::/18';
+		push(dns_servers, fakeip_srv);
+	}
 
 	// Ensure direct DNS server itself routes directly (prevents looping or proxying direct-dns)
-	if (direct_dns_server.server && direct_dns_server.server !== '127.0.0.1') {
+	if (direct_dns_server.server && is_ip_literal(direct_dns_server.server) && direct_dns_server.server !== '127.0.0.1' && direct_dns_server.server !== '::1') {
 		let is_ipv6 = index(direct_dns_server.server, ':') >= 0;
 		push(rules, {
 			ip_cidr: [ direct_dns_server.server + (is_ipv6 ? '/128' : '/32') ],
@@ -571,7 +614,8 @@ export function generate_config(opts) {
 		experimental: {
 			cache_file: {
 				enabled: true,
-				path: '/tmp/singbox_cache.db'
+				path: '/tmp/singbox_cache.db',
+				store_fakeip: !disable_fakeip
 			},
 			clash_api: {
 				external_controller: '127.0.0.1:' + clash_api_port,

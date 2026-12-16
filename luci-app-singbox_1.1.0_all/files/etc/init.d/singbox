@@ -11,22 +11,34 @@ CONF_DIR=/etc/singbox
 CONF_FILE=/tmp/singbox/config.json
 LOG_FILE=/var/log/singbox.log
 
+port_is_listening() {
+	local p="$1"
+	if command -v ss >/dev/null 2>&1; then
+		ss -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+	fi
+	if command -v netstat >/dev/null 2>&1; then
+		netstat -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+	fi
+	local hex_p
+	hex_p="$(printf '%04X' "$p" 2>/dev/null)"
+	[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && $4=="0A" && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && return 0
+	return 1
+}
+
 wait_core_ready() {
 	local mode="${1:-tproxy}"
 	local tproxy_port="${2:-1536}"
 	local retries=0
 	while [ $retries -lt 30 ]; do
-		pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1 && {
-			local ports
-			ports="$(netstat -tlpn 2>/dev/null || true)"
-			if echo "$ports" | grep -qE '[:.]6450[[:space:]]'; then
-				if [ "$mode" != "tproxy" ] || echo "$ports" | grep -qE "[:.]${tproxy_port}[[:space:]]"; then
+		if pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
+			if port_is_listening 6450; then
+				if [ "$mode" != "tproxy" ] || port_is_listening "$tproxy_port"; then
 					if [ "$mode" != "tun" ] || ip link show tun0 >/dev/null 2>&1; then
 						return 0
 					fi
 				fi
 			fi
-		}
+		fi
 		retries=$((retries + 1))
 		usleep 500000 2>/dev/null || sleep 1
 	done
@@ -65,6 +77,13 @@ spawn_ready_hook() {
 			[ "$(uci -q get singbox.main.enabled 2>/dev/null)" = "1" ] || exit 0
 			sh /usr/share/singbox/firewall.include output-start "$mode" "$tproxy_port"
 			setup_dnsmasq
+		elif pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
+			logger -t singbox -p daemon.warn "wait_core_ready timed out while sing-box is running; applying output hook and dnsmasq fallback"
+			[ "$(uci -q get singbox.main.enabled 2>/dev/null)" = "1" ] || exit 0
+			sh /usr/share/singbox/firewall.include output-start "$mode" "$tproxy_port"
+			setup_dnsmasq
+		else
+			logger -t singbox -p daemon.err "sing-box failed to become ready; skipping output hook and dnsmasq setup"
 		fi
 		rm -f "$pidfile"
 	) </dev/null >/dev/null 2>&1 &

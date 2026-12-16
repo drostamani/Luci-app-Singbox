@@ -1,14 +1,28 @@
 #!/bin/sh
 [ "$ACTION" = "ifup" ] || exit 0
+[ -n "$INTERFACE" ] || exit 0
+
+IS_WAN_IF=0
 case "$INTERFACE" in
-	wan|wwan) ;;
-	*) exit 0 ;;
+	wan|wan6|wan_*|wan[0-9]*|wwan|wwan[0-9]*|modem*|lte*) IS_WAN_IF=1 ;;
 esac
+
+if [ "$IS_WAN_IF" -eq 0 ]; then
+	WAN_NETS="$(uci show firewall 2>/dev/null | awk -F. '/\.name='\''wan'\''$/{sec=$2} END{if(sec!="") print sec}' | while read -r s; do uci -q get "firewall.${s}.network"; done)"
+	for _wn in $WAN_NETS; do
+		if [ "$_wn" = "$INTERFACE" ]; then
+			IS_WAN_IF=1
+			break
+		fi
+	done
+fi
+
+[ "$IS_WAN_IF" -eq 1 ] || exit 0
 
 [ "$(uci -q get singbox.main.enabled)" = "1" ] || exit 0
 
 # Debounce boot-time double restart when S99singbox just started (<15s ago) and WAN DNS didn't change
-if [ -f /var/run/singbox_start_ts ] && pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
+if [ "$INTERFACE" != "wan6" ] && [ -f /var/run/singbox_start_ts ] && pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
 	_now="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
 	_st="$(cat /var/run/singbox_start_ts 2>/dev/null || echo 0)"
 	if [ $(( _now - _st )) -lt 15 ]; then

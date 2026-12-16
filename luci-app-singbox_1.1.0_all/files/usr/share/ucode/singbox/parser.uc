@@ -83,6 +83,36 @@ export function collect_ntp_domains(ntp_servers) {
 	return domains;
 };
 
+function strip_ipv6_brackets(host) {
+	let h = trim('' + (host || ''));
+	if (substr(h, 0, 1) === '[' && substr(h, length(h) - 1, 1) === ']') {
+		return substr(h, 1, length(h) - 2);
+	}
+	return h;
+}
+
+function split_host_port(hostport) {
+	let hp = replace(trim('' + (hostport || '')), /\/+$/, '');
+	if (length(hp) === 0) return null;
+	let host = '';
+	let port = 0;
+	if (substr(hp, 0, 1) === '[') {
+		let rb = index(hp, ']');
+		if (rb < 0) return null;
+		host = substr(hp, 1, rb - 1);
+		let rest_p = substr(hp, rb + 1);
+		if (substr(rest_p, 0, 1) !== ':') return null;
+		port = int(substr(rest_p, 1));
+	} else {
+		let cp = rindex(hp, ':');
+		if (cp < 0) return null;
+		host = substr(hp, 0, cp);
+		port = int(substr(hp, cp + 1));
+	}
+	if (length(host) === 0 || port <= 0 || port > 65535) return null;
+	return { host: host, port: port };
+}
+
 export function parse_vless_link(link) {
 	let clean = trim(link);
 	if (!util.starts_with(clean, 'vless://')) return null;
@@ -105,10 +135,10 @@ export function parse_vless_link(link) {
 		hostport = substr(rest, 0, q_pos);
 		params = util.parse_query(substr(rest, q_pos + 1));
 	}
-	let colon_pos = rindex(hostport, ':');
-	if (colon_pos < 0) return null;
-	let server = substr(hostport, 0, colon_pos);
-	let port = int(substr(hostport, colon_pos + 1));
+	let hp = split_host_port(hostport);
+	if (!hp) return null;
+	let server = hp.host;
+	let port = hp.port;
 
 	let outbound = {
 		type: 'vless',
@@ -175,10 +205,11 @@ export function parse_vmess_link(link) {
 	}
 	if (!v || !v.add || !v.port) return null;
 
+	let vmess_server = strip_ipv6_brackets(v.add);
 	let outbound = {
 		type: 'vmess',
 		tag: v.ps || 'VMess',
-		server: v.add,
+		server: vmess_server,
 		server_port: int(v.port),
 		uuid: v.id,
 		security: v.scy || 'auto',
@@ -188,7 +219,7 @@ export function parse_vmess_link(link) {
 	if (v.tls === 'tls') {
 		outbound.tls = {
 			enabled: true,
-			server_name: v.sni || v.host || v.add,
+			server_name: v.sni || v.host || vmess_server,
 			insecure: false
 		};
 	}
@@ -233,10 +264,10 @@ export function parse_trojan_link(link) {
 		hostport = substr(rest, 0, q_pos);
 		params = util.parse_query(substr(rest, q_pos + 1));
 	}
-	let colon_pos = rindex(hostport, ':');
-	if (colon_pos < 0) return null;
-	let server = substr(hostport, 0, colon_pos);
-	let port = int(substr(hostport, colon_pos + 1));
+	let hp = split_host_port(hostport);
+	if (!hp) return null;
+	let server = hp.host;
+	let port = hp.port;
 
 	let outbound = {
 		type: 'trojan',
@@ -292,10 +323,10 @@ export function parse_hysteria2_link(link) {
 		hostport = substr(rest, 0, q_pos);
 		params = util.parse_query(substr(rest, q_pos + 1));
 	}
-	let colon_pos = rindex(hostport, ':');
-	if (colon_pos < 0) return null;
-	let server = substr(hostport, 0, colon_pos);
-	let port = int(substr(hostport, colon_pos + 1));
+	let hp = split_host_port(hostport);
+	if (!hp) return null;
+	let server = hp.host;
+	let port = hp.port;
 
 	let outbound = {
 		type: 'hysteria2',
@@ -351,10 +382,10 @@ export function parse_tuic_link(link) {
 		hostport = substr(rest, 0, q_pos);
 		params = util.parse_query(substr(rest, q_pos + 1));
 	}
-	let colon_pos = rindex(hostport, ':');
-	if (colon_pos < 0) return null;
-	let server = substr(hostport, 0, colon_pos);
-	let port = int(substr(hostport, colon_pos + 1));
+	let hp = split_host_port(hostport);
+	if (!hp) return null;
+	let server = hp.host;
+	let port = hp.port;
 
 	let outbound = {
 		type: 'tuic',
@@ -384,6 +415,14 @@ export function parse_ss_link(link) {
 		tag = util.url_decode(substr(rest, hash_pos + 1));
 		rest = substr(rest, 0, hash_pos);
 	}
+
+	let q_pos = index(rest, '?');
+	let params = {};
+	if (q_pos >= 0) {
+		params = util.parse_query(substr(rest, q_pos + 1));
+		rest = substr(rest, 0, q_pos);
+	}
+
 	let at_pos = index(rest, '@');
 	let method = '';
 	let password = '';
@@ -394,33 +433,34 @@ export function parse_ss_link(link) {
 		let userinfo = substr(rest, 0, at_pos);
 		let hostport = substr(rest, at_pos + 1);
 		let decoded = util.b64_safe_decode(userinfo);
-		if (!decoded) decoded = userinfo;
-		let up = split(decoded, ':');
-		if (length(up) >= 2) {
-			method = up[0];
-			password = up[1];
+		if (!decoded || index(decoded, ':') < 0) decoded = util.url_decode(userinfo);
+		let sep = index(decoded, ':');
+		if (sep > 0) {
+			method = substr(decoded, 0, sep);
+			password = substr(decoded, sep + 1);
 		}
-		let hp = split(hostport, ':');
-		if (length(hp) >= 2) {
-			server = hp[0];
-			port = int(hp[1]);
+		let hp = split_host_port(hostport);
+		if (hp) {
+			server = hp.host;
+			port = hp.port;
 		}
 	} else {
 		let decoded = util.b64_safe_decode(rest);
 		if (!decoded) return null;
 		let at2 = index(decoded, '@');
 		if (at2 < 0) return null;
-		let up = split(substr(decoded, 0, at2), ':');
-		let hp = split(substr(decoded, at2 + 1), ':');
-		if (length(up) >= 2 && length(hp) >= 2) {
-			method = up[0];
-			password = up[1];
-			server = hp[0];
-			port = int(hp[1]);
+		let cred = substr(decoded, 0, at2);
+		let sep = index(cred, ':');
+		let hp = split_host_port(substr(decoded, at2 + 1));
+		if (sep > 0 && hp) {
+			method = substr(cred, 0, sep);
+			password = substr(cred, sep + 1);
+			server = hp.host;
+			port = hp.port;
 		}
 	}
 
-	if (!server || !port) return null;
+	if (!server || !port || !method) return null;
 
 	let outbound = {
 		type: 'shadowsocks',
@@ -430,6 +470,18 @@ export function parse_ss_link(link) {
 		method: method,
 		password: password
 	};
+
+	if (params['plugin']) {
+		let plug_raw = trim('' + params['plugin']);
+		let semi = index(plug_raw, ';');
+		let pname = (semi >= 0) ? trim(substr(plug_raw, 0, semi)) : plug_raw;
+		let popts = (semi >= 0) ? trim(substr(plug_raw, semi + 1)) : '';
+		if (pname === 'simple-obfs') pname = 'obfs-local';
+		if (pname === 'obfs-local' || pname === 'v2ray-plugin') {
+			outbound.plugin = pname;
+			if (length(popts) > 0) outbound.plugin_opts = popts;
+		}
+	}
 
 	return outbound;
 };
@@ -546,7 +598,7 @@ function is_truthy(v) {
 function clash_proxy_to_outbound(p) {
 	if (type(p) !== 'object') return null;
 	let ptype = lc('' + (p.type || ''));
-	let server = '' + (p.server || '');
+	let server = strip_ipv6_brackets(p.server || '');
 	let port = int(p.port || 0);
 	let tag = '' + (p.name || ptype || 'Proxy');
 	if (length(server) === 0 || port <= 0) return null;
@@ -1106,11 +1158,14 @@ export function adapt_full_profile(profile, opts) {
 			}
 		}
 
+		let dns_hijack = (options.dns_hijack !== false && options.dns_hijack !== 0 && options.dns_hijack !== '0');
 		let ordered_rules = [
 			{ inbound: ['dns-in'], action: 'hijack-dns' },
-			{ action: 'sniff' },
-			{ protocol: 'dns', action: 'hijack-dns' }
+			{ action: 'sniff' }
 		];
+		if (dns_hijack) {
+			push(ordered_rules, { protocol: 'dns', action: 'hijack-dns' });
+		}
 		if (!ipv6_proxy) {
 			push(ordered_rules, {
 				ip_version: 6,

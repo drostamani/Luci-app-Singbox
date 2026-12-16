@@ -1,0 +1,48 @@
+name: Build OpenWrt Packages (IPK & APK)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - openwrt_ver: '24.10.0'
+            pkg_format: 'ipk'
+            sdk_url: 'https://downloads.openwrt.org/releases/24.10.0/targets/x86/64/openwrt-sdk-24.10.0-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst'
+          - openwrt_ver: '25.12.0'
+            pkg_format: 'apk'
+            sdk_url: 'https://downloads.openwrt.org/releases/25.12.0/targets/x86/64/openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: sudo apt-get update && sudo apt-get install -y zstd file
+
+      - name: Download & extract OpenWrt SDK
+        run: |
+          wget -qO sdk.tar.zst "${{ matrix.sdk_url }}"
+          mkdir -p sdk
+          tar --zstd -xf sdk.tar.zst -C sdk --strip-components=1
+
+      - name: Build luci-app-singbox (${{ matrix.pkg_format }})
+        run: |
+          mkdir -p sdk/package/luci-app-singbox
+          cp -r Makefile luci-app-singbox_1.1.0_all sdk/package/luci-app-singbox/
+          cd sdk
+          make defconfig
+          make package/luci-app-singbox/compile V=s
+
+      - name: Upload built package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-singbox-${{ matrix.pkg_format }}
+          path: |
+            sdk/bin/packages/**/luci-app-singbox*.ipk
+            sdk/bin/packages/**/luci-app-singbox*.apk
