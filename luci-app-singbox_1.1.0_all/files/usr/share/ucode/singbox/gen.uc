@@ -11,6 +11,11 @@ export function generate_config(opts) {
 	let nodes = options.nodes || [];
 	let default_node = options.default_node || 'auto';
 	let ipv6_proxy = (options.ipv6_proxy === true || options.ipv6_proxy === 1 || options.ipv6_proxy === '1');
+	let mem_prof = parser.resolve_memory_profile(options.mem_total_mb);
+	let skip_heavy_ads = (!mem_prof.allow_heavy_ads && options.force_ads !== true);
+	let default_tun_stack = (mem_prof.mem_mb <= 0 || mem_prof.mem_mb <= 128) ? 'system' : 'mixed';
+	let tun_stack = (options.tun_stack === 'system' || options.tun_stack === 'mixed' || options.tun_stack === 'gvisor') ? options.tun_stack : default_tun_stack;
+	let ntp_domains = parser.collect_ntp_domains(options.ntp_servers);
 
 	let inbounds = [
 		{
@@ -48,7 +53,7 @@ export function generate_config(opts) {
 				mtu: 9000,
 				auto_route: true,
 				strict_route: false,
-				stack: 'mixed',
+				stack: tun_stack,
 				endpoint_independent_nat: true
 			},
 			{
@@ -126,7 +131,7 @@ export function generate_config(opts) {
 			tag: 'auto',
 			outbounds: urltest_outbounds,
 			url: 'https://cp.cloudflare.com/generate_204',
-			interval: '1m',
+			interval: '5m',
 			tolerance: 40
 		});
 	}
@@ -170,42 +175,48 @@ export function generate_config(opts) {
 	let has_iran_ip = false;
 
 	if (block_ads) {
-		if (util.read_file('/etc/singbox/rules/ads-merged-domains.srs')) {
-			push(rule_sets, {
-				type: 'local',
-				tag: 'ads-merged-domains',
-				format: 'binary',
-				path: '/etc/singbox/rules/ads-merged-domains.srs'
-			});
-			has_ads_dom = true;
+		if (!skip_heavy_ads) {
+			let ads_dom_path = parser.resolve_srs_path('ads-merged-domains.srs');
+			if (ads_dom_path) {
+				push(rule_sets, {
+					type: 'local',
+					tag: 'ads-merged-domains',
+					format: 'binary',
+					path: ads_dom_path
+				});
+				has_ads_dom = true;
+			}
 		}
-		if (util.read_file('/etc/singbox/rules/ads-merged-ips.srs')) {
+		let ads_ip_path = parser.resolve_srs_path('ads-merged-ips.srs');
+		if (ads_ip_path) {
 			push(rule_sets, {
 				type: 'local',
 				tag: 'ads-merged-ips',
 				format: 'binary',
-				path: '/etc/singbox/rules/ads-merged-ips.srs'
+				path: ads_ip_path
 			});
 			has_ads_ip = true;
 		}
 	}
 
 	if (bypass_iran) {
-		if (util.read_file('/etc/singbox/rules/iran-all-domains.srs')) {
+		let ir_dom_path = parser.resolve_srs_path('iran-all-domains.srs');
+		if (ir_dom_path) {
 			push(rule_sets, {
 				type: 'local',
 				tag: 'iran-all-domains',
 				format: 'binary',
-				path: '/etc/singbox/rules/iran-all-domains.srs'
+				path: ir_dom_path
 			});
 			has_iran_dom = true;
 		}
-		if (util.read_file('/etc/singbox/rules/iran-all-ips.srs')) {
+		let ir_ip_path = parser.resolve_srs_path('iran-all-ips.srs');
+		if (ir_ip_path) {
 			push(rule_sets, {
 				type: 'local',
 				tag: 'iran-all-ips',
 				format: 'binary',
-				path: '/etc/singbox/rules/iran-all-ips.srs'
+				path: ir_ip_path
 			});
 			has_iran_ip = true;
 		}
@@ -230,6 +241,18 @@ export function generate_config(opts) {
 		push(rules, {
 			ip_version: 6,
 			action: 'reject'
+		});
+	}
+
+	push(rules, {
+		port: 123,
+		network: 'udp',
+		outbound: 'direct'
+	});
+	if (length(ntp_domains) > 0) {
+		push(rules, {
+			domain_suffix: ntp_domains,
+			outbound: 'direct'
 		});
 	}
 
@@ -296,6 +319,22 @@ export function generate_config(opts) {
 	}
 
 	let dns_rules = [];
+
+	if (!ipv6_proxy) {
+		push(dns_rules, {
+			query_type: ['AAAA'],
+			action: 'predefined',
+			rcode: 'NOERROR'
+		});
+	}
+
+	// 0. Direct plain-UDP DNS for NTP to prevent RTC boot deadlocks
+	if (length(ntp_domains) > 0) {
+		push(dns_rules, {
+			domain_suffix: ntp_domains,
+			server: 'ntp-dns'
+		});
+	}
 
 	// 1. Ad blocking rule in DNS (NXDOMAIN prevents Android/Chrome REFUSED fallback to external DoH)
 	if (block_ads && has_ads_dom) {
@@ -436,31 +475,38 @@ export function generate_config(opts) {
 	let direct_dns_server = {
 		tag: 'direct-dns',
 		type: 'udp',
-		server: '192.168.100.1',
+		server: '1.1.1.1',
 		server_port: 53
 	};
 
-	if (direct_dns_val === 'local' || direct_dns_val === 'Local' || direct_dns_val === 'wan' || direct_dns_val === 'WAN') {
+	let wan_udp_ip = options.wan_dns || '';
+	if (length(wan_udp_ip) === 0) {
 		let auto_resolv = util.read_file('/tmp/resolv.conf.d/resolv.conf.auto');
-		let detected_ip = null;
 		if (auto_resolv) {
-			let m = match(auto_resolv, /nameserver\s+([0-9\.]+)/);
-			if (m && length(m) > 1 && m[1] !== '127.0.0.1') {
-				detected_ip = m[1];
+			for (let line in split(auto_resolv, '\n')) {
+				let m = match(trim(line), /^nameserver\s+([0-9\.]+)/);
+				if (m && length(m) > 1 && index(m[1], '127.') !== 0 && m[1] !== '0.0.0.0') {
+					wan_udp_ip = m[1];
+					break;
+				}
 			}
 		}
-		if (detected_ip) {
-			let cached_dns = trim(util.read_file('/etc/singbox/last_dns') || '');
-			if (cached_dns !== detected_ip) {
-				util.write_file('/etc/singbox/last_dns', detected_ip);
+		if (length(wan_udp_ip) > 0) {
+			let cached_dns = trim(util.read_file('/tmp/singbox/last_dns') || '');
+			if (cached_dns !== wan_udp_ip) {
+				util.write_file('/tmp/singbox/last_dns', wan_udp_ip);
 			}
 		} else {
-			let last_dns = trim(util.read_file('/etc/singbox/last_dns') || '');
-			if (match(last_dns, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) && last_dns !== '127.0.0.1') {
-				detected_ip = last_dns;
+			let last_dns = trim(util.read_file('/tmp/singbox/last_dns') || '');
+			if (match(last_dns, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) && index(last_dns, '127.') !== 0 && last_dns !== '0.0.0.0') {
+				wan_udp_ip = last_dns;
 			}
 		}
-		direct_dns_server.server = detected_ip || '192.168.100.1';
+	}
+	if (length(wan_udp_ip) === 0) wan_udp_ip = '1.1.1.1';
+
+	if (direct_dns_val === 'local' || direct_dns_val === 'Local' || direct_dns_val === 'wan' || direct_dns_val === 'WAN') {
+		direct_dns_server.server = wan_udp_ip;
 		direct_dns_server.type = 'udp';
 		direct_dns_server.server_port = 53;
 	} else {
@@ -471,6 +517,12 @@ export function generate_config(opts) {
 		direct_dns_server.server_port = length(p) > 1 ? int(p[1]) : 53;
 	}
 	push(dns_servers, direct_dns_server);
+	push(dns_servers, {
+		tag: 'ntp-dns',
+		type: 'udp',
+		server: wan_udp_ip,
+		server_port: 53
+	});
 
 	// Ensure direct DNS server itself routes directly (prevents looping or proxying direct-dns)
 	if (direct_dns_server.server && direct_dns_server.server !== '127.0.0.1') {
@@ -505,11 +557,10 @@ export function generate_config(opts) {
 	let dns_strat = options.dns_strategy || 'prefer_ipv4';
 	if (ipv6_proxy && dns_strat === 'ipv4_only') {
 		dns_strat = 'prefer_ipv4';
-	} else if (!ipv6_proxy && options.has_ipv6 === false) {
+	} else if (!ipv6_proxy) {
 		dns_strat = 'ipv4_only';
 	}
 
-	let mem_prof = parser.resolve_memory_profile(options.mem_total_mb);
 	let is_log_disabled = (options.log_enabled === false || options.log_enabled === '0' || options.log_level === 'off');
 	let conf = {
 		log: {
@@ -537,7 +588,7 @@ export function generate_config(opts) {
 			rules: dns_rules,
 			final: 'remote-dns',
 			strategy: dns_strat,
-			cache_capacity: 4096
+			cache_capacity: mem_prof.dns_cache_capacity
 		},
 		inbounds: inbounds,
 		outbounds: outbounds,

@@ -190,6 +190,10 @@ start_nft() {
 	setup_direct_uid_rules
 	local lan_ifs_nft
 	lan_ifs_nft="$(get_lan_ifnames_nft)"
+	local v6_fwd_reject=""
+	if [ "$IPV6_PROXY" != "1" ]; then
+		v6_fwd_reject="iifname { $lan_ifs_nft } meta nfproto ipv6 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } reject"
+	fi
 	nft 'add table inet singbox' 2>/dev/null
 	nft 'flush table inet singbox' 2>/dev/null
 	nft -f - <<EOF
@@ -198,6 +202,7 @@ table inet singbox {
 		type filter hook forward priority filter - 1; policy accept;
 		iifname "tun0" accept
 		oifname "tun0" accept
+		$v6_fwd_reject
 	}
 	chain input {
 		type filter hook input priority filter - 1; policy accept;
@@ -223,6 +228,7 @@ table inet singbox {
 		fib daddr type { local, multicast, broadcast } return
 		ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
 		$v6_pre_cidr
+		udp dport { 67, 68, 123, 546, 547 } return
 		meta mark $FWMARK return
 		meta nfproto ipv4 meta l4proto { tcp, udp } tproxy ip to :$PORT meta mark set $FWMARK accept
 		$v6_pre_tproxy

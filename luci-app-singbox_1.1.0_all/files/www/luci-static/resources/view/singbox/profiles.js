@@ -186,7 +186,7 @@ return view.extend({
 					const lines = displayed ? displayed.split('\n').length : 0;
 					const bytes = src ? src.length : 0;
 					const sizeStr = (bytes >= 1024) ? ((bytes / 1024).toFixed(1) + ' KB') : (bytes + ' B');
-					metaPill.textContent = (activeTab === 'raw' ? _('Profile Raw Content') : _('Adapted Active Config (/etc/singbox/config.json)')) +
+					metaPill.textContent = (activeTab === 'raw' ? _('Profile Raw Content') : _('Adapted Active Config (/tmp/singbox/config.json)')) +
 						'  |  ' + _('Size: ') + sizeStr + '  |  ' + _('Lines: ') + lines +
 						'  |  ' + _('Route: ') + routeLabel(res.update_route);
 

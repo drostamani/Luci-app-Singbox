@@ -63,11 +63,69 @@ oifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN egress"
 EOF
 fi
 
-# Adaptive sysctl profile: prevent socket-buffer OOM on <=512MB boards while keeping 32MB BDP buffers on >512MB routers
+# Adaptive sysctl profile: 5-tier RAM scaling (<=64MB, <=128MB, <=256MB, <=512MB, >512MB)
 MEM_KB="$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
-if [ "${MEM_KB:-0}" -gt 0 ] && [ "${MEM_KB:-0}" -le 524288 ]; then
+case "$MEM_KB" in ''|*[!0-9]*) MEM_KB=0 ;; esac
+if [ "$MEM_KB" -gt 0 ] && [ "$MEM_KB" -le 65536 ]; then
 	cat << 'EOF' > /etc/sysctl.d/99-singbox.conf
-# Sing-box Low-RAM Safe Tuning (<=512MB RAM: BBR + FQ + 16MB max / 256KB default buffers)
+# Sing-box Ultra-Low-RAM Tuning (<=64MB RAM: BBR + FQ + 2MB max / 64KB default buffers)
+net.core.rmem_max=2097152
+net.core.wmem_max=2097152
+net.core.rmem_default=65536
+net.core.wmem_default=65536
+net.core.netdev_max_backlog=1024
+net.ipv4.udp_rmem_min=4096
+net.ipv4.udp_wmem_min=4096
+net.ipv4.tcp_rmem=4096 65536 2097152
+net.ipv4.tcp_wmem=4096 65536 2097152
+net.ipv4.tcp_mtu_probing=1
+net.ipv4.tcp_slow_start_after_idle=0
+net.ipv4.tcp_notsent_lowat=16384
+net.netfilter.nf_conntrack_max=4096
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+elif [ "$MEM_KB" -gt 0 ] && [ "$MEM_KB" -le 131072 ]; then
+	cat << 'EOF' > /etc/sysctl.d/99-singbox.conf
+# Sing-box Low-RAM Tuning (65-128MB RAM: BBR + FQ + 4MB max / 128KB default buffers)
+net.core.rmem_max=4194304
+net.core.wmem_max=4194304
+net.core.rmem_default=131072
+net.core.wmem_default=131072
+net.core.netdev_max_backlog=2048
+net.ipv4.udp_rmem_min=4096
+net.ipv4.udp_wmem_min=4096
+net.ipv4.tcp_rmem=4096 87380 4194304
+net.ipv4.tcp_wmem=4096 87380 4194304
+net.ipv4.tcp_mtu_probing=1
+net.ipv4.tcp_slow_start_after_idle=0
+net.ipv4.tcp_notsent_lowat=16384
+net.netfilter.nf_conntrack_max=8192
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+elif [ "$MEM_KB" -gt 0 ] && [ "$MEM_KB" -le 262144 ]; then
+	cat << 'EOF' > /etc/sysctl.d/99-singbox.conf
+# Sing-box Mid-Low-RAM Tuning (129-256MB RAM: BBR + FQ + 8MB max / 256KB default buffers)
+net.core.rmem_max=8388608
+net.core.wmem_max=8388608
+net.core.rmem_default=262144
+net.core.wmem_default=262144
+net.core.netdev_max_backlog=4096
+net.ipv4.udp_rmem_min=8192
+net.ipv4.udp_wmem_min=8192
+net.ipv4.tcp_rmem=4096 131072 8388608
+net.ipv4.tcp_wmem=4096 131072 8388608
+net.ipv4.tcp_mtu_probing=1
+net.ipv4.tcp_slow_start_after_idle=0
+net.ipv4.tcp_notsent_lowat=16384
+net.netfilter.nf_conntrack_max=16384
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+elif [ "$MEM_KB" -gt 0 ] && [ "$MEM_KB" -le 524288 ]; then
+	cat << 'EOF' > /etc/sysctl.d/99-singbox.conf
+# Sing-box Low-RAM Safe Tuning (257-512MB RAM: BBR + FQ + 16MB max / 256KB default buffers)
 net.core.rmem_max=16777216
 net.core.wmem_max=16777216
 net.core.rmem_default=262144

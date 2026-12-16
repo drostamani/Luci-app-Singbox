@@ -246,6 +246,9 @@ return view.extend({
 		}
 
 		poll.add(function() {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				return Promise.resolve();
+			}
 			return sb.getStatus().then(function(st) {
 				if (!st) return;
 				const now = Date.now();
@@ -275,7 +278,15 @@ return view.extend({
 				statConns.textContent = running ? String(st.connections_count || 0) : '-';
 				statMemory.textContent = formatMem(st.memory);
 			}).catch(function() {});
-		}, 2);
+		}, 5);
+
+		if (typeof document !== 'undefined' && document.addEventListener) {
+			document.addEventListener('visibilitychange', function() {
+				if (document.visibilityState === 'visible') {
+					refreshDashboard();
+				}
+			});
+		}
 
 		// 4. Switch Node Action Logic
 		let isSwitching = false;

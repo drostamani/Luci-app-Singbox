@@ -66,7 +66,7 @@ function flush_network_caches() {
 }
 
 export function get_service_status() {
-	let pid_str = trim(util.exec_cmd("pgrep -f '/etc/singbox/config.json'"));
+	let pid_str = trim(util.exec_cmd("pgrep -f '/tmp/singbox/config.json'"));
 	let running = length(pid_str) > 0;
 	let memory = 0;
 	let uptime = 0;
@@ -206,6 +206,7 @@ export function get_features() {
 	let ipv6_proxy = ('' + (m.ipv6_proxy || '0')) === '1';
 	let disable_fakeip = ('' + (m.disable_fakeip || '1')) !== '0';
 	let clash_port = trim('' + (m.clash_api_port || '')) || '9090';
+	let tun_stack = trim('' + (m.tun_stack || ''));
 	let current_node = trim('' + (m.current_node || ''));
 	if (length(current_node) === 0) current_node = uci_get_opt('default', 'current_node', '');
 	if (length(current_node) === 0) current_node = 'auto';
@@ -213,6 +214,7 @@ export function get_features() {
 		bypass_iran: bypass_iran,
 		block_ads: block_ads,
 		mode: mode,
+		tun_stack: tun_stack,
 		log_level: log_level,
 		log_enabled: log_enabled,
 		ipv6_proxy: ipv6_proxy,
@@ -243,23 +245,89 @@ export function get_dns_settings() {
 	};
 };
 
+function get_lan_ip_set() {
+	let ips = {};
+	try {
+		let cur = uci.cursor();
+		if (cur) {
+			let lan_ip = cur.get('network', 'lan', 'ipaddr');
+			if (type(lan_ip) === 'string' && length(lan_ip) > 0) {
+				ips[replace(trim(lan_ip), /\/.*$/, '')] = true;
+			} else if (type(lan_ip) === 'array') {
+				for (let a in lan_ip) ips[replace(trim('' + a), /\/.*$/, '')] = true;
+			}
+		}
+	} catch (e) {}
+	let ubus_lan = util.exec_cmd("ubus call network.interface.lan status 2>/dev/null");
+	if (ubus_lan && length(trim(ubus_lan)) > 0) {
+		try {
+			let obj = json(ubus_lan);
+			if (obj && type(obj['ipv4-address']) === 'array') {
+				for (let a in obj['ipv4-address']) {
+					if (a && a.address) ips[trim('' + a.address)] = true;
+				}
+			}
+		} catch (e) {}
+	}
+	return ips;
+}
+
+function is_valid_wan_dns(ip, lan_ips) {
+	let s = trim('' + (ip || ''));
+	if (length(s) === 0) return false;
+	if (s === '::1' || s === '::' || s === '0.0.0.0' || index(s, '127.') === 0) return false;
+	if (lan_ips && lan_ips[s]) return false;
+	return !!match(s, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/);
+}
+
 function detect_wan_dns() {
+	let lan_ips = get_lan_ip_set();
 	let auto_resolv = util.read_file('/tmp/resolv.conf.d/resolv.conf.auto');
 	if (auto_resolv) {
-		let m = match(auto_resolv, /nameserver\s+([0-9\.]+)/);
-		if (m && length(m) > 1 && m[1] !== '127.0.0.1') {
-			let cached = trim(util.read_file('/etc/singbox/last_dns') || '');
-			if (cached !== m[1]) {
-				util.write_file('/etc/singbox/last_dns', m[1]);
+		for (let line in split(auto_resolv, '\n')) {
+			let m = match(trim(line), /^nameserver\s+([0-9a-fA-F.:]+)/);
+			if (m && length(m) > 1 && is_valid_wan_dns(m[1], lan_ips)) {
+				util.exec_cmd('mkdir -p /tmp/singbox');
+				let cached = trim(util.read_file('/tmp/singbox/last_dns') || '');
+				if (cached !== m[1]) {
+					util.write_file('/tmp/singbox/last_dns', m[1]);
+				}
+				return m[1];
 			}
-			return m[1];
 		}
 	}
-	let last_dns = trim(util.read_file('/etc/singbox/last_dns') || '');
-	if (match(last_dns, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) && last_dns !== '127.0.0.1') {
+	let last_dns = trim(util.read_file('/tmp/singbox/last_dns') || '');
+	if (is_valid_wan_dns(last_dns, lan_ips)) {
 		return last_dns;
 	}
-	return '192.168.100.1';
+	let ubus_wan = util.exec_cmd("ubus call network.interface.wan status 2>/dev/null");
+	if (ubus_wan && length(trim(ubus_wan)) > 0) {
+		try {
+			let obj = json(ubus_wan);
+			if (obj && type(obj['dns-server']) === 'array') {
+				for (let d in obj['dns-server']) {
+					if (is_valid_wan_dns(d, lan_ips)) return trim('' + d);
+				}
+			}
+		} catch (e) {}
+	}
+	return '1.1.1.1';
+}
+
+function get_ntp_servers() {
+	let list = [];
+	try {
+		let cur = uci.cursor();
+		if (cur) {
+			let sv = cur.get('system', 'ntp', 'server');
+			if (type(sv) === 'array') {
+				for (let s in sv) push(list, trim('' + s));
+			} else if (type(sv) === 'string' && length(trim(sv)) > 0) {
+				for (let s in split(trim(sv), /\s+/)) push(list, s);
+			}
+		}
+	} catch (e) {}
+	return list;
 }
 
 function direct_cmd(inner_sh) {
@@ -339,19 +407,33 @@ export function get_mem_total_mb() {
 	return 0;
 };
 
+export function get_mem_avail_mb() {
+	let mem_raw = util.read_file('/proc/meminfo') || '';
+	let ma = match(mem_raw, /MemAvailable:\s*([0-9]+)\s*kB/);
+	if (ma && ma[1]) return int(int(ma[1]) / 1024);
+	let mf = match(mem_raw, /MemFree:\s*([0-9]+)\s*kB/);
+	if (mf && mf[1]) return int(int(mf[1]) / 1024);
+	return 0;
+};
+
 export function generate_active_config(default_node) {
 	let target_node = default_node || get_current_node();
 	let feat = get_features();
 	let ipv6_ok = has_global_ipv6();
 	let mem_total_mb = get_mem_total_mb();
+	let wan_dns = detect_wan_dns();
+	let ntp_servers = get_ntp_servers();
+	util.exec_cmd('mkdir -p /tmp/singbox');
 	let raw_profile = util.read_file('/etc/singbox/profile_raw.json');
 	if (raw_profile && parser.is_full_singbox_profile(raw_profile)) {
 		let full_obj = json(raw_profile);
 		let conf = parser.adapt_full_profile(full_obj, {
 			clash_api_port: feat.clash_port,
-			wan_dns: detect_wan_dns(),
+			wan_dns: wan_dns,
+			ntp_servers: ntp_servers,
 			default_node: target_node,
 			mode: feat.mode,
+			tun_stack: feat.tun_stack,
 			log_level: feat.log_level,
 			log_enabled: feat.log_enabled,
 			has_ipv6: ipv6_ok,
@@ -361,8 +443,8 @@ export function generate_active_config(default_node) {
 			bypass_iran: feat.bypass_iran,
 			mem_total_mb: mem_total_mb
 		});
-		util.write_json('/etc/singbox/config.json', conf);
-		return { full_profile: true, path: '/etc/singbox/config.json' };
+		util.write_json('/tmp/singbox/config.json', conf);
+		return { full_profile: true, path: '/tmp/singbox/config.json' };
 	}
 
 	let nodes = get_active_nodes();
@@ -373,10 +455,13 @@ export function generate_active_config(default_node) {
 		block_ads: feat.block_ads,
 		default_node: target_node,
 		mode: feat.mode,
+		tun_stack: feat.tun_stack,
 		log_level: feat.log_level,
 		log_enabled: feat.log_enabled,
 		has_ipv6: ipv6_ok,
 		ipv6_proxy: feat.ipv6_proxy,
+		wan_dns: wan_dns,
+		ntp_servers: ntp_servers,
 		remote_dns: dns_cfg.remote_dns,
 		custom_remote_dns: dns_cfg.custom_remote_dns,
 		direct_dns: dns_cfg.direct_dns,
@@ -385,8 +470,8 @@ export function generate_active_config(default_node) {
 		dns_hijack: dns_cfg.dns_hijack,
 		mem_total_mb: mem_total_mb
 	});
-	util.write_json('/etc/singbox/config.json', conf);
-	return { full_profile: false, path: '/etc/singbox/config.json' };
+	util.write_json('/tmp/singbox/config.json', conf);
+	return { full_profile: false, path: '/tmp/singbox/config.json' };
 };
 
 export function select_node(tag) {
@@ -396,7 +481,7 @@ export function select_node(tag) {
 
 	let resolved_tag = safe_tag;
 	if (safe_tag === 'auto') {
-		let cur_conf = util.read_json('/etc/singbox/config.json');
+		let cur_conf = util.read_json('/tmp/singbox/config.json');
 		resolved_tag = resolve_auto_tag_from_conf(cur_conf);
 	}
 
@@ -519,7 +604,7 @@ export function toggle_feature(feature, enable) {
 		let next_v6 = (val === '1');
 		util.exec_cmd("uci set singbox.main.ipv6_proxy='" + val + "'; uci commit singbox");
 		generate_active_config(prev.current_node);
-		let chk = util.exec_cmd('/usr/bin/sing-box check -c /etc/singbox/config.json && echo __SB_OK__');
+		let chk = util.exec_cmd('/usr/bin/sing-box check -c /tmp/singbox/config.json && echo __SB_OK__');
 		if (index(chk, '__SB_OK__') < 0) {
 			util.exec_cmd("uci set singbox.main.ipv6_proxy='" + (prev.ipv6_proxy ? '1' : '0') + "'; uci commit singbox");
 			generate_active_config(prev.current_node);
@@ -537,7 +622,7 @@ export function toggle_feature(feature, enable) {
 		let next_real = (val === '1');
 		util.exec_cmd("uci set singbox.main.disable_fakeip='" + val + "'; uci commit singbox");
 		generate_active_config(prev.current_node);
-		let chk = util.exec_cmd('/usr/bin/sing-box check -c /etc/singbox/config.json && echo __SB_OK__');
+		let chk = util.exec_cmd('/usr/bin/sing-box check -c /tmp/singbox/config.json && echo __SB_OK__');
 		if (index(chk, '__SB_OK__') < 0) {
 			util.exec_cmd("uci set singbox.main.disable_fakeip='" + (prev.disable_fakeip ? '1' : '0') + "'; uci commit singbox");
 			generate_active_config(prev.current_node);
@@ -582,7 +667,7 @@ export function save_core_settings(mode, log_level, log_enabled, ipv6_proxy, dis
 	}
 
 	let prev = get_features();
-	let prev_cfg = util.read_file('/etc/singbox/config.json');
+	let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
 	let log_en_val = (log_enabled === false || log_enabled === 0 || log_enabled === '0' || log_enabled === 'false') ? '0' : '1';
 	let v6_bool = prev.ipv6_proxy;
@@ -601,10 +686,10 @@ export function save_core_settings(mode, log_level, log_enabled, ipv6_proxy, dis
 	util.exec_cmd("uci set singbox.main.mode='" + safe_mode + "'; uci set singbox.main.log_level='" + safe_log + "'; uci set singbox.main.log_enabled='" + log_en_val + "'; uci set singbox.main.ipv6_proxy='" + v6_val + "'; uci set singbox.main.disable_fakeip='" + df_val + "'; uci commit singbox");
 	generate_active_config(prev.current_node);
 
-	let chk = util.exec_cmd('/usr/bin/sing-box check -c /etc/singbox/config.json && echo __SB_OK__');
+	let chk = util.exec_cmd('/usr/bin/sing-box check -c /tmp/singbox/config.json && echo __SB_OK__');
 	if (index(chk, '__SB_OK__') < 0) {
 		util.exec_cmd("uci set singbox.main.mode='" + prev.mode + "'; uci set singbox.main.log_level='" + prev.log_level + "'; uci set singbox.main.log_enabled='" + (prev.log_enabled ? '1' : '0') + "'; uci set singbox.main.ipv6_proxy='" + (prev.ipv6_proxy ? '1' : '0') + "'; uci set singbox.main.disable_fakeip='" + (prev.disable_fakeip ? '1' : '0') + "'; uci commit singbox");
-		if (prev_cfg) util.write_file('/etc/singbox/config.json', prev_cfg);
+		if (prev_cfg) util.write_file('/tmp/singbox/config.json', prev_cfg);
 		return { success: false, error: trim(chk) || 'sing-box config validation failed' };
 	}
 
@@ -671,7 +756,7 @@ export function save_dns_settings(remote_dns, direct_dns, dns_strategy, dns_hija
 	let prev_custom_direct = trim('' + (m.custom_direct_dns || ''));
 	let prev_strat = trim('' + (m.dns_strategy || 'prefer_ipv4'));
 	let prev_hijack = ('' + (m.dns_hijack || '1')) !== '0' ? '1' : '0';
-	let prev_cfg = util.read_file('/etc/singbox/config.json');
+	let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
 	let esc = function(v) { return replace(v, /'/g, "'\\''"); };
 	util.exec_cmd("uci set singbox.main.remote_dns='" + esc(safe_remote) + "'; " +
@@ -684,7 +769,7 @@ export function save_dns_settings(remote_dns, direct_dns, dns_strategy, dns_hija
 
 	let feat = get_features();
 	let gen_res = generate_active_config(feat.current_node);
-	let chk = util.exec_cmd('/usr/bin/sing-box check -c /etc/singbox/config.json && echo __SB_OK__');
+	let chk = util.exec_cmd('/usr/bin/sing-box check -c /tmp/singbox/config.json && echo __SB_OK__');
 	if (index(chk, '__SB_OK__') < 0) {
 		let rb = "uci set singbox.main.remote_dns='" + esc(prev_remote) + "'; " +
 			(length(prev_custom_remote) > 0 ? ("uci set singbox.main.custom_remote_dns='" + esc(prev_custom_remote) + "'; ") : "uci -q delete singbox.main.custom_remote_dns; ") +
@@ -693,7 +778,7 @@ export function save_dns_settings(remote_dns, direct_dns, dns_strategy, dns_hija
 			"uci set singbox.main.dns_strategy='" + esc(prev_strat) + "'; " +
 			"uci set singbox.main.dns_hijack='" + prev_hijack + "'; uci commit singbox";
 		util.exec_cmd(rb);
-		if (prev_cfg) util.write_file('/etc/singbox/config.json', prev_cfg);
+		if (prev_cfg) util.write_file('/tmp/singbox/config.json', prev_cfg);
 		return { success: false, error: trim(chk) || 'sing-box DNS validation failed' };
 	}
 
@@ -1013,7 +1098,7 @@ export function upgrade_core(target_tag) {
 		"  write_state error verify \"$TAG\" false '' 'Extracted sing-box binary is incompatible with this CPU'\n" +
 		"  exit 1\n" +
 		"fi\n" +
-		"if [ -f /etc/singbox/config.json ] && ! \"$NEW_BIN\" check -c /etc/singbox/config.json >/dev/null 2>&1; then\n" +
+		"if [ -f /tmp/singbox/config.json ] && ! \"$NEW_BIN\" check -c /tmp/singbox/config.json >/dev/null 2>&1; then\n" +
 		"  rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
 		"  write_state error check \"$TAG\" false '' 'New core rejected existing config.json schema'\n" +
 		"  exit 1\n" +
@@ -1023,7 +1108,7 @@ export function upgrade_core(target_tag) {
 		"if mv -f \"$NEW_BIN\" /usr/bin/sing-box && chmod +x /usr/bin/sing-box; then\n" +
 		"  /etc/init.d/singbox restart >/dev/null 2>&1\n" +
 		"  sleep 2\n" +
-		"  if ! pgrep -f '/etc/singbox/config.json' >/dev/null 2>&1 && [ -f /tmp/sing-box.bak ]; then\n" +
+		"  if ! pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1 && [ -f /tmp/sing-box.bak ]; then\n" +
 		"    mv -f /tmp/sing-box.bak /usr/bin/sing-box && chmod +x /usr/bin/sing-box\n" +
 		"    /etc/init.d/singbox restart >/dev/null 2>&1\n" +
 		"    rm -rf /tmp/sb_upgrade /tmp/sb_upgrade.pid\n" +
@@ -1285,7 +1370,7 @@ function fetch_and_parse_sub(url, update_route) {
 function apply_config_and_restart(cur_node, prev_raw, prev_nodes, prev_cfg) {
 	generate_active_config(cur_node);
 
-	let chk = util.exec_cmd('/usr/bin/sing-box check -c /etc/singbox/config.json && echo __SB_OK__');
+	let chk = util.exec_cmd('/usr/bin/sing-box check -c /tmp/singbox/config.json && echo __SB_OK__');
 	if (index(chk, '__SB_OK__') < 0) {
 		if (prev_raw) {
 			util.write_file('/etc/singbox/profile_raw.json', prev_raw);
@@ -1293,7 +1378,7 @@ function apply_config_and_restart(cur_node, prev_raw, prev_nodes, prev_cfg) {
 			util.exec_cmd('rm -f /etc/singbox/profile_raw.json');
 		}
 		if (prev_nodes) util.write_file('/etc/singbox/nodes.json', prev_nodes);
-		if (prev_cfg) util.write_file('/etc/singbox/config.json', prev_cfg);
+		if (prev_cfg) util.write_file('/tmp/singbox/config.json', prev_cfg);
 		return { success: false, error: 'Generated configuration invalid: ' + trim(chk) };
 	}
 
@@ -1387,15 +1472,36 @@ export function update_subscription(url, profile_sec, update_route, force_activa
 	let parsed = fetch_and_parse_sub(target_url, safe_route);
 	if (!parsed.success) return parsed;
 
+	let now_ts = '' + time();
+	if (length(safe_sec) > 0) {
+		let existing_raw = util.read_file('/etc/singbox/profiles/' + safe_sec + '.raw');
+		if (is_scheduled === true && existing_raw !== null && existing_raw === parsed.raw_body) {
+			util.exec_cmd('mkdir -p /tmp/singbox');
+			util.write_file('/tmp/singbox/sub_ts_' + safe_sec, now_ts);
+			return {
+				success: true,
+				unchanged: true,
+				count: length(parsed.nodes),
+				full_profile: parsed.is_full,
+				route_used: parsed.route_used,
+				update_route: safe_route,
+				activated: false,
+				tunnel_restarted: false,
+				dns_flushed: false
+			};
+		}
+	}
+
 	let active_id = get_active_profile_id();
 	let should_apply = (length(safe_sec) === 0 || force_activate === true || length(active_id) === 0 || active_id === safe_sec);
 
 	if (length(safe_sec) > 0) {
 		save_profile_raw(safe_sec, parsed.raw_body);
+		util.exec_cmd('mkdir -p /tmp/singbox');
+		util.write_file('/tmp/singbox/sub_ts_' + safe_sec, now_ts);
 	}
 
 	let now_str = trim(util.exec_cmd('date "+%Y-%m-%d %H:%M"'));
-	let now_ts = '' + time();
 	try {
 		let cur = uci.cursor();
 		if (cur) {
@@ -1422,7 +1528,7 @@ export function update_subscription(url, profile_sec, update_route, force_activa
 		let cur_node = get_current_node();
 		let prev_raw = util.read_file('/etc/singbox/profile_raw.json');
 		let prev_nodes = util.read_file('/etc/singbox/nodes.json');
-		let prev_cfg = util.read_file('/etc/singbox/config.json');
+		let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
 		if (parsed.is_full) {
 			util.write_file('/etc/singbox/profile_raw.json', parsed.raw_body);
@@ -1534,7 +1640,7 @@ export function get_profile_content(profile_sec) {
 		}
 	}
 
-	let active_cfg = util.read_file('/etc/singbox/config.json') || '';
+	let active_cfg = util.read_file('/tmp/singbox/config.json') || '';
 	let fmt = 'empty';
 	if (raw_content && length(trim(raw_content)) > 0) {
 		try {
@@ -1596,7 +1702,7 @@ export function save_profile_content(profile_sec, content) {
 		let cur_node = get_current_node();
 		let prev_raw = util.read_file('/etc/singbox/profile_raw.json');
 		let prev_nodes = util.read_file('/etc/singbox/nodes.json');
-		let prev_cfg = util.read_file('/etc/singbox/config.json');
+		let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
 		if (parsed.is_full) {
 			util.write_file('/etc/singbox/profile_raw.json', raw_body);
@@ -1616,8 +1722,10 @@ export function save_profile_content(profile_sec, content) {
 			test_conf = parser.adapt_full_profile(parsed.full_obj, {
 				clash_api_port: feat.clash_port,
 				wan_dns: detect_wan_dns(),
+				ntp_servers: get_ntp_servers(),
 				default_node: feat.current_node,
 				mode: feat.mode,
+				tun_stack: feat.tun_stack,
 				log_level: feat.log_level,
 				log_enabled: feat.log_enabled,
 				has_ipv6: ipv6_ok,
@@ -1635,10 +1743,13 @@ export function save_profile_content(profile_sec, content) {
 				block_ads: feat.block_ads,
 				default_node: feat.current_node,
 				mode: feat.mode,
+				tun_stack: feat.tun_stack,
 				log_level: feat.log_level,
 				log_enabled: feat.log_enabled,
 				has_ipv6: ipv6_ok,
 				ipv6_proxy: feat.ipv6_proxy,
+				wan_dns: detect_wan_dns(),
+				ntp_servers: get_ntp_servers(),
 				remote_dns: dns_cfg.remote_dns,
 				custom_remote_dns: dns_cfg.custom_remote_dns,
 				direct_dns: dns_cfg.direct_dns,
@@ -1706,7 +1817,7 @@ export function activate_profile(profile_sec) {
 	let cur_node = get_current_node();
 	let prev_raw = util.read_file('/etc/singbox/profile_raw.json');
 	let prev_nodes = util.read_file('/etc/singbox/nodes.json');
-	let prev_cfg = util.read_file('/etc/singbox/config.json');
+	let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
 	if (parsed.is_full) {
 		util.write_file('/etc/singbox/profile_raw.json', raw_body);
@@ -1765,7 +1876,7 @@ export function update_all_profiles(update_route) {
 	let active_id = get_active_profile_id();
 	let prev_raw = util.read_file('/etc/singbox/profile_raw.json');
 	let prev_nodes = util.read_file('/etc/singbox/nodes.json');
-	let prev_cfg = util.read_file('/etc/singbox/config.json');
+	let prev_cfg = util.read_file('/tmp/singbox/config.json');
 
 	let merged_nodes = [];
 	let seen_tags = {};
@@ -1850,6 +1961,8 @@ export function run_scheduled_updates() {
 		if (iv_hours < 1) iv_hours = 1;
 		let iv_sec = iv_hours * 3600;
 		let last_ts = int(p.last_update_ts || 0);
+		let tmp_ts = int(trim(util.read_file('/tmp/singbox/sub_ts_' + p.id) || '0'));
+		if (tmp_ts > last_ts) last_ts = tmp_ts;
 		if (last_ts === 0 || (now_ts - last_ts) >= iv_sec) {
 			due++;
 			let r = update_subscription(p.url, p.id, p.update_route || 'auto', false, true);
@@ -1944,8 +2057,11 @@ export function delete_profile(name) {
 					block_ads: feat.block_ads,
 					default_node: 'direct',
 					mode: feat.mode,
+					tun_stack: feat.tun_stack,
 					has_ipv6: has_global_ipv6(),
 					ipv6_proxy: feat.ipv6_proxy,
+					wan_dns: detect_wan_dns(),
+					ntp_servers: get_ntp_servers(),
 					remote_dns: dns_cfg.remote_dns,
 					custom_remote_dns: dns_cfg.custom_remote_dns,
 					direct_dns: dns_cfg.direct_dns,
@@ -1954,7 +2070,7 @@ export function delete_profile(name) {
 					dns_hijack: dns_cfg.dns_hijack,
 					mem_total_mb: get_mem_total_mb()
 				});
-				util.write_json('/etc/singbox/config.json', conf);
+				util.write_json('/tmp/singbox/config.json', conf);
 				service_action('restart');
 			} else if (p.id === active_id) {
 				activate_profile(rem[0].id);
@@ -2336,6 +2452,18 @@ export function get_egress_info() {
 export function run_speed_test(route_type, streams, target) {
 	let mode = (route_type === 'direct') ? 'direct' : 'proxy';
 	let n_streams = (int(streams || 1) >= 4) ? 4 : 1;
+	let avail_mb = get_mem_avail_mb();
+	if (avail_mb > 0 && avail_mb < 32) {
+		return { success: false, error: 'Insufficient free RAM (<32MB) for speed test' };
+	}
+	let ul_mb = (n_streams >= 4) ? 5 : 10;
+	if (avail_mb > 0 && avail_mb < 96) {
+		n_streams = 1;
+		ul_mb = 2;
+	} else if (avail_mb > 0 && avail_mb < 192) {
+		if (n_streams > 2) n_streams = 2;
+		ul_mb = 3;
+	}
 	let tgt = trim(target || 'cachefly');
 	let dl_url = 'https://cachefly.cachefly.net/100mb.test';
 	if (tgt === 'google') {
@@ -2392,7 +2520,6 @@ export function run_speed_test(route_type, streams, target) {
 		dl_res = parse_bench_ms(util.exec_cmd(dl_v4_cmd));
 	}
 
-	let ul_mb = (n_streams >= 4) ? 5 : 10;
 	let ul_inner = "curl -s -k" + ul_res_flag + proxy_arg + "-X POST --data-binary @/tmp/sb_spd_up.bin --connect-timeout 5 --max-time 5 -w '%{http_code} %{size_upload}\\n' -o /dev/null 'https://speed.cloudflare.com/__up' 2>/dev/null";
 	let ul_step = (mode === 'direct') ? direct_cmd(ul_inner) : ul_inner;
 	let ul_cmd = "rm -f /tmp/sb_spd_u_* /tmp/sb_spd_up.bin; dd if=/dev/zero bs=1M count=" + ul_mb + " of=/tmp/sb_spd_up.bin 2>/dev/null; chmod 644 /tmp/sb_spd_up.bin 2>/dev/null || true; " +

@@ -37,13 +37,50 @@ export function resolve_memory_profile(mem_total_mb) {
 		let mt = match(mem_raw, /MemTotal:\s*([0-9]+)\s*kB/);
 		if (mt && mt[1]) mem_mb = int(int(mt[1]) / 1024);
 	}
-	if (mem_mb <= 0 || mem_mb <= 512) {
-		return { gc_percent: 25, memory_limit: '90m' };
+	if (mem_mb > 0 && mem_mb <= 64) {
+		return { mem_mb: mem_mb, gc_percent: 30, memory_limit: '28m', dns_cache_capacity: 512, allow_heavy_ads: false };
+	}
+	if (mem_mb <= 0 || mem_mb <= 128) {
+		return { mem_mb: mem_mb, gc_percent: 40, memory_limit: '48m', dns_cache_capacity: 1024, allow_heavy_ads: false };
+	}
+	if (mem_mb <= 256) {
+		return { mem_mb: mem_mb, gc_percent: 60, memory_limit: '80m', dns_cache_capacity: 2048, allow_heavy_ads: true };
+	}
+	if (mem_mb <= 512) {
+		return { mem_mb: mem_mb, gc_percent: 80, memory_limit: '110m', dns_cache_capacity: 4096, allow_heavy_ads: true };
 	}
 	if (mem_mb <= 1536) {
-		return { gc_percent: 30, memory_limit: '160m' };
+		return { mem_mb: mem_mb, gc_percent: 100, memory_limit: '180m', dns_cache_capacity: 4096, allow_heavy_ads: true };
 	}
-	return { gc_percent: 30, memory_limit: '220m' };
+	return { mem_mb: mem_mb, gc_percent: 100, memory_limit: '256m', dns_cache_capacity: 4096, allow_heavy_ads: true };
+};
+
+export function resolve_srs_path(filename) {
+	let tmp_path = '/tmp/singbox_rules/' + filename;
+	if (util.file_exists(tmp_path)) return tmp_path;
+	let etc_path = '/etc/singbox/rules/' + filename;
+	if (util.file_exists(etc_path)) return etc_path;
+	return null;
+};
+
+export function collect_ntp_domains(ntp_servers) {
+	let seen = {};
+	let domains = [];
+	let defaults = ['pool.ntp.org', 'time.cloudflare.com', 'time.google.com', 'time.windows.com', 'time.apple.com'];
+	let list = [];
+	if (type(ntp_servers) === 'array') {
+		for (let s in ntp_servers) push(list, s);
+	}
+	for (let d in defaults) push(list, d);
+	for (let item in list) {
+		let h = replace(trim('' + (item || '')), /:[0-9]+$/, '');
+		if (length(h) === 0 || match(h, /^[0-9.]+$/) || index(h, ':') >= 0) continue;
+		if (!seen[h]) {
+			seen[h] = true;
+			push(domains, h);
+		}
+	}
+	return domains;
 };
 
 export function parse_vless_link(link) {
@@ -847,7 +884,7 @@ export function adapt_full_profile(profile, opts) {
 	let p = profile;
 	let options = opts || {};
 	let clash_api_port = options.clash_api_port || 9090;
-	let wan_dns = options.wan_dns || '192.168.100.1';
+	let wan_dns = options.wan_dns || '1.1.1.1';
 
 	// 0. Ensure controlled log verbosity or complete disabling to save RAM & CPU
 	let is_log_disabled = (options.log_enabled === false || options.log_enabled === '0' || options.log_level === 'off');
@@ -884,6 +921,8 @@ export function adapt_full_profile(profile, opts) {
 	// 2. Adapt Inbounds for Router Transparent Proxy
 	let is_tun_mode = (options.mode === 'tun');
 	let ipv6_proxy = (options.ipv6_proxy === true || options.ipv6_proxy === 1 || options.ipv6_proxy === '1');
+	let default_tun_stack = (mem_prof.mem_mb <= 0 || mem_prof.mem_mb <= 128) ? 'system' : 'mixed';
+	let pref_tun_stack = (options.tun_stack === 'system' || options.tun_stack === 'mixed' || options.tun_stack === 'gvisor') ? options.tun_stack : '';
 	let has_tun = false;
 	let has_dns_in = false;
 	let has_tproxy = false;
@@ -898,8 +937,13 @@ export function adapt_full_profile(profile, opts) {
 				ib.interface_name = 'tun0';
 				ib.address = ipv6_proxy ? ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'] : ['172.19.0.1/30'];
 				ib.strict_route = false;
-				// Avoid system-only TUN bottleneck (~20 Mbps); preserve mobile mixed/gvisor stack and high MTU
-				ib.stack = (ib.stack === 'mixed' || ib.stack === 'gvisor') ? ib.stack : 'mixed';
+				if (length(pref_tun_stack) > 0) {
+					ib.stack = pref_tun_stack;
+				} else if (mem_prof.mem_mb <= 0 || mem_prof.mem_mb <= 128) {
+					ib.stack = 'system';
+				} else {
+					ib.stack = (ib.stack === 'mixed' || ib.stack === 'gvisor' || ib.stack === 'system') ? ib.stack : default_tun_stack;
+				}
 				ib.mtu = (type(ib.mtu) === 'int' && ib.mtu >= 1280) ? ib.mtu : 9000;
 				ib.endpoint_independent_nat = true;
 				ib.auto_route = true;
@@ -933,7 +977,7 @@ export function adapt_full_profile(profile, opts) {
 			mtu: 9000,
 			auto_route: true,
 			strict_route: false,
-			stack: 'mixed',
+			stack: length(pref_tun_stack) > 0 ? pref_tun_stack : default_tun_stack,
 			endpoint_independent_nat: true
 		});
 	}
@@ -986,7 +1030,14 @@ export function adapt_full_profile(profile, opts) {
 	}
 
 	let block_ads = (options.block_ads !== false && options.block_ads !== 0 && options.block_ads !== '0');
+	let skip_heavy_ads = (!mem_prof.allow_heavy_ads && options.force_ads !== true);
 	let bypass_iran = (options.bypass_iran !== false && options.bypass_iran !== 0 && options.bypass_iran !== '0');
+	let ntp_domains = collect_ntp_domains(options.ntp_servers);
+	let heavy_ad_tags = {
+		'ads-merged-domains': true,
+		'geosite-ads': true,
+		'geosite-category-ads-all': true
+	};
 	let ad_tag_set = {
 		'ads-merged-domains': true,
 		'ads-merged-ips': true,
@@ -1038,6 +1089,9 @@ export function adapt_full_profile(profile, opts) {
 			if (!block_ads && matches_rule_set_map(r, ad_tag_set)) {
 				continue;
 			}
+			if (skip_heavy_ads && matches_rule_set_map(r, heavy_ad_tags)) {
+				continue;
+			}
 			if (!bypass_iran && matches_rule_set_map(r, ir_tag_set)) {
 				continue;
 			}
@@ -1061,6 +1115,17 @@ export function adapt_full_profile(profile, opts) {
 			push(ordered_rules, {
 				ip_version: 6,
 				action: 'reject'
+			});
+		}
+		push(ordered_rules, {
+			port: 123,
+			network: 'udp',
+			outbound: 'direct'
+		});
+		if (length(ntp_domains) > 0) {
+			push(ordered_rules, {
+				domain_suffix: ntp_domains,
+				outbound: 'direct'
 			});
 		}
 		for (let r in filtered_rules) {
@@ -1091,26 +1156,28 @@ export function adapt_full_profile(profile, opts) {
 		}
 	}
 
-	// 3b. Prefer pre-bundled local .srs rule-sets when present on router to prevent startup timeouts
+	// 3b. Prefer pre-bundled local .srs rule-sets when present on router (/tmp/singbox_rules first)
 	if (p.route && type(p.route.rule_set) === 'array') {
-		let local_map = {
-			'iran-all-domains': '/etc/singbox/rules/iran-all-domains.srs',
-			'iran-all-ips': '/etc/singbox/rules/iran-all-ips.srs',
-			'ads-merged-domains': '/etc/singbox/rules/ads-merged-domains.srs',
-			'ads-merged-ips': '/etc/singbox/rules/ads-merged-ips.srs',
-			'geosite-ir': '/etc/singbox/rules/iran-all-domains.srs',
-			'geoip-ir': '/etc/singbox/rules/iran-all-ips.srs',
-			'geosite-ads': '/etc/singbox/rules/ads-merged-domains.srs',
-			'geosite-category-ads-all': '/etc/singbox/rules/ads-merged-domains.srs'
+		let local_file_map = {
+			'iran-all-domains': 'iran-all-domains.srs',
+			'iran-all-ips': 'iran-all-ips.srs',
+			'ads-merged-domains': 'ads-merged-domains.srs',
+			'ads-merged-ips': 'ads-merged-ips.srs',
+			'geosite-ir': 'iran-all-domains.srs',
+			'geoip-ir': 'iran-all-ips.srs',
+			'geosite-ads': 'ads-merged-domains.srs',
+			'geosite-category-ads-all': 'ads-merged-domains.srs'
 		};
+		let next_rule_sets = [];
 		for (let rs in p.route.rule_set) {
-			if (rs && rs.tag && rs.type === 'remote') {
-				let lp = local_map[rs.tag];
-				if (!lp) {
-					let candidate = '/etc/singbox/rules/' + rs.tag + '.srs';
-					if (util.file_exists(candidate)) lp = candidate;
-				}
-				if (lp && util.file_exists(lp)) {
+			if (!rs || !rs.tag) continue;
+			if (skip_heavy_ads && heavy_ad_tags[rs.tag]) continue;
+			if (!block_ads && ad_tag_set[rs.tag]) continue;
+			if (!bypass_iran && ir_tag_set[rs.tag]) continue;
+			if (rs.type === 'remote' || rs.type === 'local') {
+				let fname = local_file_map[rs.tag] || (rs.tag + '.srs');
+				let lp = resolve_srs_path(fname);
+				if (lp) {
 					delete rs.url;
 					delete rs.download_detour;
 					delete rs.update_interval;
@@ -1119,7 +1186,9 @@ export function adapt_full_profile(profile, opts) {
 					rs.path = lp;
 				}
 			}
+			push(next_rule_sets, rs);
 		}
+		p.route.rule_set = next_rule_sets;
 	}
 
 	// 3c. Enforce explicit fwmark (0x2024 = 8228) on all sing-box outbounds to guarantee zero TPROXY loop risk
@@ -1180,6 +1249,7 @@ export function adapt_full_profile(profile, opts) {
 				if (!dr) continue;
 				if (matches_rule_set_map(dr, ad_tag_set)) {
 					if (!block_ads) continue;
+					if (skip_heavy_ads && matches_rule_set_map(dr, heavy_ad_tags)) continue;
 					if (dr.action === 'reject') {
 						dr = { rule_set: dr.rule_set, action: 'predefined', rcode: 'NXDOMAIN' };
 					}
@@ -1228,19 +1298,32 @@ export function adapt_full_profile(profile, opts) {
 				}
 				p.dns.rules = next_dns_rules;
 			}
-		} else if (options.has_ipv6 === false) {
+		} else {
 			p.dns.strategy = 'ipv4_only';
-		} else if (!p.dns.strategy) {
-			p.dns.strategy = 'prefer_ipv4';
+			if (type(p.dns.rules) !== 'array') p.dns.rules = [];
+			unshift(p.dns.rules, {
+				query_type: ['AAAA'],
+				action: 'predefined',
+				rcode: 'NOERROR'
+			});
 		}
-		if (!p.dns.cache_capacity || int(p.dns.cache_capacity) <= 0 || int(p.dns.cache_capacity) > 4096) {
-			p.dns.cache_capacity = 4096;
+		if (length(ntp_domains) > 0) {
+			if (type(p.dns.rules) !== 'array') p.dns.rules = [];
+			unshift(p.dns.rules, {
+				domain_suffix: ntp_domains,
+				server: 'ntp-dns'
+			});
+		}
+		if (!p.dns.cache_capacity || int(p.dns.cache_capacity) <= 0 || int(p.dns.cache_capacity) > mem_prof.dns_cache_capacity) {
+			p.dns.cache_capacity = mem_prof.dns_cache_capacity;
 		}
 	}
 
-	// 4. Adapt Direct DNS to prevent local resolver loops on router
+	// 4. Adapt Direct DNS to prevent local resolver loops on router & ensure plain UDP ntp-dns
 	if (p.dns && type(p.dns.servers) === 'array') {
+		let has_ntp_dns = false;
 		for (let s in p.dns.servers) {
+			if (s.tag === 'ntp-dns') has_ntp_dns = true;
 			if (s.tag === 'direct-dns') {
 				if (s.type === 'local') {
 					s.type = 'udp';
@@ -1249,6 +1332,14 @@ export function adapt_full_profile(profile, opts) {
 				}
 				delete s.detour;
 			}
+		}
+		if (!has_ntp_dns) {
+			push(p.dns.servers, {
+				tag: 'ntp-dns',
+				type: 'udp',
+				server: wan_dns,
+				server_port: 53
+			});
 		}
 	}
 
@@ -1340,6 +1431,9 @@ export function adapt_full_profile(profile, opts) {
 				if (ob.type === 'urltest') {
 					// Enforce HTTPS probe so TLS-dead servers failing HTTPS cannot win HTTP-only probes
 					ob.url = 'https://cp.cloudflare.com/generate_204';
+					if (!ob.interval || ob.interval === '1m' || ob.interval === '2m' || ob.interval === '3m') {
+						ob.interval = '5m';
+					}
 					if (!ob.tolerance || ob.tolerance > 50) {
 						ob.tolerance = 40;
 					}
