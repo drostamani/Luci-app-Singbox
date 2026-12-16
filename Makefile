@@ -55,7 +55,18 @@ define Package/luci-app-singbox/postinst
 		rm -f /etc/uci-defaults/99_singbox
 	fi
 	rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
-	fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1 || true
+	if command -v fw4 >/dev/null 2>&1; then
+		FW4_CHK_RC=0
+		FW4_CHK_OUT="$$(fw4 check 2>&1)" || FW4_CHK_RC=$$?
+		[ -n "$${FW4_CHK_OUT}" ] && printf '%s\n' "$${FW4_CHK_OUT}"
+		if [ "$${FW4_CHK_RC}" -ne 0 ] || printf '%s\n' "$${FW4_CHK_OUT}" | grep -qiE 'Section .*lan.*skipped|invalid value'; then
+			echo "[WARN] fw4 check detected firewall errors or skipped LAN zone; skipping fw4 reload!" >&2
+		else
+			fw4 reload || /etc/init.d/firewall reload || true
+		fi
+	else
+		/etc/init.d/firewall reload || true
+	fi
 	/etc/init.d/rpcd restart 2>/dev/null || true
 	/etc/init.d/uhttpd restart 2>/dev/null || true
 }

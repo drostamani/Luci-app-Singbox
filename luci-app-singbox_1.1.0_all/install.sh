@@ -25,19 +25,30 @@ chmod 755 /etc/init.d/singbox /usr/bin/singbox-ctl /usr/share/singbox/firewall.i
 chmod 644 /etc/sysctl.d/99-singbox.conf 2>/dev/null || true
 rm -f /cache.db 2>/dev/null || true
 
-echo "==> Applying kernel UDP/TCP tuning (BBR + FQ)..."
-modprobe tcp_bbr 2>/dev/null || true
-modprobe sch_fq 2>/dev/null || true
-sysctl -p /etc/sysctl.d/99-singbox.conf >/dev/null 2>&1 || true
-
 echo "==> Running post-install provision..."
 if /etc/uci-defaults/99_singbox; then
 	rm -f /etc/uci-defaults/99_singbox
 fi || true
 
+echo "==> Applying kernel UDP/TCP tuning (BBR + FQ)..."
+modprobe tcp_bbr 2>/dev/null || true
+modprobe sch_fq 2>/dev/null || true
+sysctl -p /etc/sysctl.d/99-singbox.conf >/dev/null 2>&1 || true
+
 echo "==> Flushing LuCI cache & reloading services..."
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
-fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1 || true
+if command -v fw4 >/dev/null 2>&1; then
+	FW4_CHK_RC=0
+	FW4_CHK_OUT="$(fw4 check 2>&1)" || FW4_CHK_RC=$?
+	[ -n "$FW4_CHK_OUT" ] && printf '%s\n' "$FW4_CHK_OUT"
+	if [ "$FW4_CHK_RC" -ne 0 ] || printf '%s\n' "$FW4_CHK_OUT" | grep -qiE 'Section .*lan.*skipped|invalid value'; then
+		echo "[WARN] fw4 check detected firewall errors or skipped LAN zone; skipping fw4 reload! Inspect /etc/config/firewall." >&2
+	else
+		fw4 reload || /etc/init.d/firewall reload || true
+	fi
+else
+	/etc/init.d/firewall reload || true
+fi
 /etc/init.d/rpcd restart || /etc/init.d/rpcd reload || true
 /etc/init.d/uhttpd restart || true
 if [ -z "$(uci -q get singbox.main.disable_fakeip)" ]; then

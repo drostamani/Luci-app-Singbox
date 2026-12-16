@@ -19,41 +19,117 @@ if ! command -v fw4 >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
 	exit 1
 fi
 RAW_ARCH="$(uname -m)"
-FREE_KB="$(df -k /overlay 2>/dev/null | awk 'NR==2{print $4}')"
-[ -z "$FREE_KB" ] && FREE_KB="$(df -k / 2>/dev/null | awk 'NR==2{print $4}')"
+FREE_KB="$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')"
+[ -z "$FREE_KB" ] && FREE_KB="$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}')"
 FREE_MB=$(( ${FREE_KB:-0} / 1024 ))
+OVL_FS="$(awk '$2=="/overlay"{print $3; exit}' /proc/mounts 2>/dev/null || true)"
+[ -z "$OVL_FS" ] && OVL_FS="$(df -PTk /overlay 2>/dev/null | awk 'NR==2{print $2}' || true)"
 RAM_MB="$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
-echo "==> Hardware: Arch=${RAW_ARCH}, RAM=${RAM_MB}MB, FreeStorage=${FREE_MB}MB"
-if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 15 ]; then
-	echo "[ERROR] Insufficient storage (${FREE_MB}MB free). At least 30MB is required for Sing-box core + SRS rules. Aborting." >&2
-	exit 1
-elif [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 30 ]; then
-	echo "[WARN] Low storage (${FREE_MB}MB free). At least 30MB is recommended for Sing-box core + SRS rules."
+echo "==> Hardware: Arch=${RAW_ARCH}, RAM=${RAM_MB}MB, FreeStorage=${FREE_MB}MB (${OVL_FS:-unknown})"
+
+HAS_CORE=0
+if [ -f /usr/bin/sing-box ] || command -v sing-box >/dev/null 2>&1; then
+	HAS_CORE=1
+fi
+if [ "$HAS_CORE" -eq 0 ]; then
+	case "$OVL_FS" in
+		ubifs|jffs2)
+			MIN_ERR_MB=45
+			MIN_WARN_MB=60
+			;;
+		*)
+			MIN_ERR_MB=85
+			MIN_WARN_MB=105
+			;;
+	esac
+	if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt "$MIN_ERR_MB" ]; then
+		echo "[ERROR] Insufficient storage (${FREE_MB}MB free on ${OVL_FS:-overlay}). Uninstalled Sing-box core + SRS rules + dependencies require at least ${MIN_ERR_MB}MB free here (or ~90-100MB uncompressed). Aborting." >&2
+		exit 1
+	elif [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt "$MIN_WARN_MB" ]; then
+		echo "[WARN] Tight storage (${FREE_MB}MB free on ${OVL_FS:-overlay}). ~${MIN_WARN_MB}MB is recommended when installing Sing-box core + SRS rules."
+	fi
+else
+	if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 15 ]; then
+		echo "[ERROR] Insufficient storage (${FREE_MB}MB free). At least 15MB is required for LuCI app upgrade. Aborting." >&2
+		exit 1
+	elif [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 30 ]; then
+		echo "[WARN] Low storage (${FREE_MB}MB free). At least 30MB is recommended."
+	fi
 fi
 
 # 1. Install kernel modules & runtime dependencies (opkg or apk)
+with_ipv4_fetch() {
+	local wrap_dir="/tmp/sb_v4bin_$$"
+	local rc=0
+	mkdir -p "$wrap_dir"
+	if [ -x /bin/uclient-fetch ]; then
+		cat << 'EOF' > "${wrap_dir}/wget"
+#!/bin/sh
+exec /bin/uclient-fetch -4 "$@"
+EOF
+		chmod 755 "${wrap_dir}/wget"
+		PATH="${wrap_dir}:$PATH" "$@" || rc=$?
+	else
+		"$@" || rc=$?
+	fi
+	rm -rf "$wrap_dir"
+	return "$rc"
+}
+
 if command -v apk >/dev/null 2>&1; then
 	echo "==> Detected apk package manager (OpenWrt 25.12+)"
-	if ! apk info -e curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun kmod-tcp-bbr kmod-sched tc-tiny conntrack ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode >/dev/null 2>&1; then
-		apk update || true
-		apk add curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
-		apk add kmod-tcp-bbr kmod-sched tc-tiny conntrack 2>/dev/null || true
+	CRIT_APK="curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
+	OPT_APK="kmod-tcp-bbr kmod-sched tc-tiny conntrack"
+	if ! apk info -e $CRIT_APK $OPT_APK >/dev/null 2>&1; then
+		if ! (apk update && apk add $CRIT_APK); then
+			echo "[WARN] apk install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
+			with_ipv4_fetch sh -c "apk update && apk add $CRIT_APK" || true
+		fi
+		if ! (apk add $OPT_APK 2>/dev/null); then
+			with_ipv4_fetch apk add $OPT_APK 2>/dev/null || true
+		fi
 	else
 		echo "==> Required runtime packages & kernel modules already installed."
 	fi
+	MISSING_CRIT=""
+	for pkg in curl ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
+		if ! apk info -e "$pkg" >/dev/null 2>&1; then
+			MISSING_CRIT="${MISSING_CRIT} ${pkg}"
+		fi
+	done
+	if [ -n "$MISSING_CRIT" ]; then
+		echo "[ERROR] Critical packages failed to install:${MISSING_CRIT}" >&2
+		echo "[ERROR] Aborting to prevent broken TPROXY/TUN/DNS networking. Verify internet/DNS/feeds and retry." >&2
+		exit 1
+	fi
 elif command -v opkg >/dev/null 2>&1; then
 	echo "==> Detected opkg package manager (OpenWrt 21.02 - 24.10)"
+	CRIT_OPKG="curl ca-bundle ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
+	OPT_OPKG="kmod-tcp-bbr kmod-sched tc conntrack"
 	MISSING_OPKG=0
-	for pkg in curl ca-bundle ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
+	for pkg in $CRIT_OPKG; do
 		opkg status "$pkg" 2>/dev/null | grep -q "Status:.*installed" || { MISSING_OPKG=1; break; }
 	done
 	if [ "$MISSING_OPKG" -eq 1 ]; then
-		opkg update || true
-		opkg install curl ca-bundle ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode || true
-		opkg install kmod-tcp-bbr kmod-sched tc conntrack 2>/dev/null || true
+		if ! (opkg update && opkg install $CRIT_OPKG); then
+			echo "[WARN] opkg install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
+			with_ipv4_fetch sh -c "opkg update && opkg install $CRIT_OPKG" || true
+		fi
+		if ! (opkg install $OPT_OPKG 2>/dev/null); then
+			with_ipv4_fetch opkg install $OPT_OPKG 2>/dev/null || true
+		fi
 	else
-		opkg install kmod-tcp-bbr kmod-sched tc conntrack 2>/dev/null || true
+		opkg install $OPT_OPKG 2>/dev/null || with_ipv4_fetch opkg install $OPT_OPKG 2>/dev/null || true
 		echo "==> Required runtime packages & kernel modules already installed."
+	fi
+	MISSING_CRIT=""
+	for pkg in curl ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
+		opkg status "$pkg" 2>/dev/null | grep -q "Status:.*installed" || MISSING_CRIT="${MISSING_CRIT} ${pkg}"
+	done
+	if [ -n "$MISSING_CRIT" ]; then
+		echo "[ERROR] Critical packages failed to install:${MISSING_CRIT}" >&2
+		echo "[ERROR] Aborting to prevent broken TPROXY/TUN/DNS networking. Verify internet/DNS/feeds and retry." >&2
+		exit 1
 	fi
 else
 	echo "[WARN] Neither apk nor opkg found; continuing with existing system packages."
