@@ -38,7 +38,9 @@ jobs:
           SDK_FILE="openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
           wget -qO sdk.tar.zst "${SDK_BASE}/${SDK_FILE}"
           wget -qO sdk.sha256sums "${SDK_BASE}/sha256sums"
-          grep " ${SDK_FILE}$" sdk.sha256sums | sed "s/${SDK_FILE}/sdk.tar.zst/" | sha256sum -c -
+          EXPECTED_SDK="$(awk -v fn="$SDK_FILE" '$2==fn || $2=="*"fn {print tolower($1); exit}' sdk.sha256sums)"
+          [ -n "$EXPECTED_SDK" ] || { echo "SDK checksum not found in sha256sums"; head -n 20 sdk.sha256sums; exit 1; }
+          echo "${EXPECTED_SDK}  sdk.tar.zst" | sha256sum -c -
           mkdir -p sdk
           tar --zstd -xf sdk.tar.zst -C sdk --strip-components=1
 
@@ -52,7 +54,9 @@ jobs:
           curl -fsSL -o /tmp/sb_rules_dl/SHA256SUMS "${RULES_BASE}/SHA256SUMS"
           for f in ads-merged-domains.srs ads-merged-ips.srs iran-all-domains.srs iran-all-ips.srs; do
             curl -fsSL -o "/tmp/sb_rules_dl/${f}" "${RULES_BASE}/${f}"
-            (cd /tmp/sb_rules_dl && grep " ${f}$" SHA256SUMS | sha256sum -c -)
+            EXP="$(awk -v fn="$f" '$2==fn || $2=="*"fn {print tolower($1); exit}' /tmp/sb_rules_dl/SHA256SUMS)"
+            [ -n "$EXP" ] || { echo "Checksum not found for ${f}"; exit 1; }
+            echo "${EXP}  /tmp/sb_rules_dl/${f}" | sha256sum -c -
             mv -f "/tmp/sb_rules_dl/${f}" "${RULES_DIR}/${f}"
           done
           rm -rf /tmp/sb_rules_dl

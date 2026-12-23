@@ -25,7 +25,9 @@ if [ "$NEED_SRS" -eq 1 ]; then
 	for _rf in ads-merged-domains.srs ads-merged-ips.srs iran-all-domains.srs iran-all-ips.srs; do
 		if [ ! -s "${RULES_DIR}/${_rf}" ]; then
 			curl -fsSL -o "$TMP_DIR/srs_dl/${_rf}" "${RULES_BASE}/${_rf}"
-			(cd "$TMP_DIR/srs_dl" && grep " ${_rf}$" SHA256SUMS | sha256sum -c -)
+			EXP="$(awk -v fn="$_rf" '$2==fn || $2=="*"fn {print tolower($1); exit}' "$TMP_DIR/srs_dl/SHA256SUMS")"
+			[ -n "$EXP" ] || { echo "[ERROR] Checksum not found for ${_rf}" >&2; exit 1; }
+			echo "${EXP}  $TMP_DIR/srs_dl/${_rf}" | sha256sum -c -
 			mv -f "$TMP_DIR/srs_dl/${_rf}" "${RULES_DIR}/${_rf}"
 		fi
 	done
