@@ -169,13 +169,14 @@ return view.extend({
 		const dlSpark = makeSparkline('var(--sb-accent-ok)');
 		const ulSpark = makeSparkline('var(--sb-accent-info)');
 
+		const hasClashApi = (status.clash_api_enabled !== false);
 		const statCoreState = E('span', { class: 'sb-stat-value', style: currentRunning ? 'color: var(--sb-accent-ok);' : 'color: var(--sb-accent-danger);' }, currentRunning ? (_('Active') + (status.uptime ? (' · ' + formatUptime(status.uptime)) : '')) : _('Stopped'));
 		const statActiveNode = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-link);' }, formatNodeLabel(status, curFeatures));
-		const statDlTotal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-ok);' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.down) || 0) : '-');
-		const statDlSpeed = E('span', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
-		const statUlTotal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-info);' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.up) || 0) : '-');
-		const statUlSpeed = E('span', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
-		const statConns = E('span', { class: 'sb-stat-value' }, currentRunning ? String(status.connections_count || 0) : '-');
+		const statDlTotal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-ok);' }, currentRunning ? (hasClashApi ? sb.formatBytes((status.traffic && status.traffic.down) || 0) : _('N/A')) : '-');
+		const statDlSpeed = E('span', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 2px; font-weight: 500;' }, currentRunning ? (hasClashApi ? '0 B/s' : _('No Clash API')) : '');
+		const statUlTotal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-info);' }, currentRunning ? (hasClashApi ? sb.formatBytes((status.traffic && status.traffic.up) || 0) : _('N/A')) : '-');
+		const statUlSpeed = E('span', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 2px; font-weight: 500;' }, currentRunning ? (hasClashApi ? '0 B/s' : _('No Clash API')) : '');
+		const statConns = E('span', { class: 'sb-stat-value' }, currentRunning ? (hasClashApi ? String(status.connections_count || 0) : _('N/A')) : '-');
 		const statMemory = E('span', { class: 'sb-stat-value' }, formatMem(status.memory));
 		const statNodesCount = E('span', { class: 'sb-stat-value' }, String(nodes.length));
 
@@ -231,6 +232,10 @@ return view.extend({
 			class: 'sb-badge-inline',
 			style: curRealIp ? 'color: var(--sb-accent-ok); border-color: rgba(16, 185, 129, 0.35);' : 'color: var(--sb-accent-warn); border-color: rgba(245, 158, 11, 0.35);'
 		}, curRealIp ? ('🎯 ' + _('Real-IP')) : ('🧪 ' + _('FakeIP')));
+		const variantPill = E('span', {
+			class: 'sb-badge-inline',
+			style: hasClashApi ? 'display: none;' : 'color: var(--sb-accent-warn); border-color: rgba(245, 158, 11, 0.35);'
+		}, '🪶 ' + _('Tiny Core'));
 
 		function makeQuickChip(featKey, initialOn, icon, label) {
 			let isOn = !!initialOn;
@@ -282,7 +287,8 @@ return view.extend({
 						E('h3', { style: 'margin: 0; font-size: 18px; font-weight: 700;' }, _('Sing-box Router Proxy')),
 						modeBadgePill,
 						v6BadgePill,
-						dnsModePill
+						dnsModePill,
+						variantPill
 					]),
 					E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' }, _('Transparent proxy & smart routing for OpenWrt 25.12+'))
 				]),
@@ -350,15 +356,37 @@ return view.extend({
 					dnsModePill.style.borderColor = st.disable_fakeip ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)';
 					chipRealIp.syncState(st.disable_fakeip);
 				}
-				const dlRate = running ? (dDown / dt) : 0;
-				const ulRate = running ? (dUp / dt) : 0;
-				statDlTotal.textContent = running ? sb.formatBytes(curDown) : '-';
-				statDlSpeed.textContent = running ? sb.formatSpeed(dlRate) : '';
-				statUlTotal.textContent = running ? sb.formatBytes(curUp) : '-';
-				statUlSpeed.textContent = running ? sb.formatSpeed(ulRate) : '';
-				pushSparkline(dlSpark, dlRate);
-				pushSparkline(ulSpark, ulRate);
-				statConns.textContent = running ? String(st.connections_count || 0) : '-';
+				const clashOk = (st.clash_api_enabled !== false);
+				variantPill.style.display = clashOk ? 'none' : '';
+				const dlRate = (running && clashOk) ? (dDown / dt) : 0;
+				const ulRate = (running && clashOk) ? (dUp / dt) : 0;
+				if (!running) {
+					statDlTotal.textContent = '-';
+					statDlSpeed.textContent = '';
+					statUlTotal.textContent = '-';
+					statUlSpeed.textContent = '';
+					statConns.textContent = '-';
+				} else if (!clashOk) {
+					statDlTotal.textContent = _('N/A');
+					statDlSpeed.textContent = _('No Clash API');
+					statUlTotal.textContent = _('N/A');
+					statUlSpeed.textContent = _('No Clash API');
+					statConns.textContent = _('N/A');
+				} else if (st.stats_source === 'none') {
+					statDlTotal.textContent = sb.formatBytes(curDown);
+					statDlSpeed.textContent = _('Waiting API...');
+					statUlTotal.textContent = sb.formatBytes(curUp);
+					statUlSpeed.textContent = _('Waiting API...');
+					statConns.textContent = String(st.connections_count || 0);
+				} else {
+					statDlTotal.textContent = sb.formatBytes(curDown);
+					statDlSpeed.textContent = sb.formatSpeed(dlRate);
+					statUlTotal.textContent = sb.formatBytes(curUp);
+					statUlSpeed.textContent = sb.formatSpeed(ulRate);
+					pushSparkline(dlSpark, dlRate);
+					pushSparkline(ulSpark, ulRate);
+					statConns.textContent = String(st.connections_count || 0);
+				}
 				statMemory.textContent = formatMem(st.memory);
 			}).catch(function() {});
 		}, 5);

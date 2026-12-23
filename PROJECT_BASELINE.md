@@ -4,9 +4,9 @@
 
 ## 1. Release Identity (`v1.0.0`)
 - **Repo / Branch:** `https://github.com/drostamani/Luci-app-Singbox.git` | `main` (`HEAD` == `origin/main` == `a592066`)
-- **Release Tag:** `v1.0.0` (annotated `478e177a5c22c58bd67af9d768f44ba09fa33773` -> `a592066`) — immutable; never move or force-push
+- **Release Tag:** `v1.0.0` (annotated `478e177` -> `a592066`, pushed & immutable); local `v1-stable-baseline` (router-verified `192.168.100.40`, local-only)
 - **Version:** `1.0.0` synced in `VERSION`, `luci-app-singbox_1.0.0_all/VERSION`, `files/usr/share/singbox/VERSION`, `Makefile`, `install.sh`, `core.uc`, `update.js`, `build_apk.sh`
-- **Platform / Core:** OpenWrt `25.12+` only (`apk`, `fw4`/`nftables`, `ucode`, `procd`; `opkg`/<=24.x rejected). Sing-box latest auto-resolved (`1.14.8` fallback SHA256 map; feed min `1.14.0`).
+- **Platform / Core:** OpenWrt `fw4`/`nftables` (`apk` on `25.12+` & `opkg` on `fw4`-based releases; `ucode`, `procd`). Sing-box latest auto-resolved (`1.14.8` fallback SHA256 map; feed min `1.14.0`; automatic `sing-box-tiny` fallback on low storage `15MB..MIN_ERR_MB`).
 
 ## 2. Package Layout & Router Rootfs (33 Tracked Files)
 - **Root:** `install.sh`, `build_apk.sh`, `Makefile`, `VERSION`, `README.md`, `.gitignore`, `.github/workflows/build-packages.yml`
@@ -30,21 +30,21 @@
 - **ProCD Init:** Runs `singbox-ctl gen` + `sing-box check -c /tmp/singbox/config.json`, `nofile="1048576 1048576"`, `fq` qdisc, 7-tier `GOMEMLIMIT`/`GOGC` (`28MiB/50` to `512MiB/100`), auto-VM `QUIC_GO_DISABLE_GSO=true` (`quic_disable_gso` `auto|1|0`), `respawn 3600 5 0`.
 - **Readiness Hook:** Waits for `:6450` + TPROXY TCP/UDP (or `tun0`); skips `output-start` and `dnsmasq` hijack on timeout to avoid blackholes. Dnsmasq drop-in sets `no-resolv`, `server=127.0.0.1#6450`, `clear-on-reload`, `no-negcache`.
 - **RPCD & ACL:** 32 `luci.sbclient` methods (`10` read / `22` write; probes `get_egress_info`, `test_latency`, `test_nat`, `test_dns`, `run_speed_test`, `check_core_update` in `write.ubus`; `read.uci: ["singbox"]`, no `write.uci`). Legacy `luci.sbclient.json` removed.
-- **Core Integrity:** Atomic `util.write_file()`, `is_safe_id/port/host/host_port()` + `sh_escape()`, unified `get_clash_runtime_meta()` (secret + selector from `/tmp/singbox/config.json`), default `mode='tproxy'`, `apply_config_and_restart()` rolls back `profile_raw.json`, `nodes.json`, `/tmp/singbox/config.json` on failed check/start. `delete_profile` removes `<id>.raw` and stale `profile_raw.json` when last profile is deleted.
+- **Core Integrity:** Atomic `util.write_file()`, `util.file_sig()`, `is_safe_id/port/host/host_port()` + `sh_escape()`, cached `detect_core_capabilities()` (`with_clash_api`/`clash_api_enabled`, `core_variant`: `full`/`tiny`) gated into `gen.uc`/`parser.uc`, unified `get_clash_runtime_meta()` (secret + selector from `/tmp/singbox/config.json`), `get_service_status()` (single-expr `jsonfilter` for OpenWrt 25.12 + ucode `json()` parse, `stats_source`, `/proc/<pid>/status` `VmRSS` fallback, `active_node` fallback), dual `check_core_update()` (`semver_gt()`, core + `drostamani/Luci-app-Singbox` panel release), default `mode='tproxy'`, `apply_config_and_restart()` rollback on failed check/start, `delete_profile` cleanup of `<id>.raw`/stale `profile_raw.json`.
 - **`upgrade_core`:** GitHub SHA256 verify (`digest`, `checksums.txt`, `.sha256`), `NEW_BIN check -c /tmp/singbox/config.json`, overlay free check (`NEW_SZ_KB + 4096`), stop + atomic `mv -f /usr/bin/sing-box.new /usr/bin/sing-box`, restore `/tmp/sing-box.bak` if startup fails.
 - **Parsers & Schema:** Handles Sing-box JSON (`adapt_full_profile`), Clash YAML, Base64, `vless`/`vmess`/`trojan`/`hysteria2`/`tuic`/`ss`. Strips `tls.fragment*` on QUIC (`hysteria2`/`tuic`), drops `up_mbps`/`down_mbps <= 0`, drops `server_ports`/`hop_interval` on single-port Hy2, converts `fakeip` -> Real-IP (`disable_fakeip=1`), preserves `tun.mtu` (`>=1280`, default `9000`), smart `tun.stack` (`system` `<=128MB`, `mixed` `>128MB`), `default_mark: 8228`, local `.srs` preference (`/tmp/singbox_rules` -> `/etc/singbox/rules`).
 - **Rule Order Note (`v1.0.0`):** `gen.uc` puts `ip_is_private` + `224.0.0.0/4, 240.0.0.0/4` before `ip_version: 6` reject; `adapt_full_profile()` emits `ip_version: 6` reject right after `hijack-dns` before `filtered_rules`.
 
 ### C. LuCI UI (`common.js`, `singbox.css`, `view/singbox/*.js`)
-- 6 tabs matching `menu.d`: `Overview` (hero power + stop confirm, SVG sparklines), `Nodes` (`dataset.search`, `Auto`/`Direct`), `Profiles` (sub-tabs, raw editor, batch update), `Tools` (speed test, egress v4/v6, Split-DNS, STUN NAT), `System` (`update.js`: settings, upgrade poll `MAX_POLLS=80`), `Activity` (`logs.js`: conn filter/3s auto-refresh, log pause/copy).
+- 6 tabs matching `menu.d`: `Overview` (hero power + stop confirm, SVG sparklines, `Tiny Core` / `No Clash API` / `Waiting API...` telemetry states), `Nodes` (`dataset.search`, `Auto`/`Direct`), `Profiles` (sub-tabs, raw editor, batch update), `Tools` (speed test, egress v4/v6, Split-DNS, STUN NAT), `System` (`update.js`: settings, core variant status, core + panel update notice, upgrade poll `MAX_POLLS=80`), `Activity` (`logs.js`: conn filter/3s auto-refresh, log pause/copy).
 - Dynamic light/dark theme detection, light-mode proto badge tokens, `:focus-visible`, roving `tabindex` sub-tabs, dock `z-index: 800` + `env(safe-area-inset-bottom)`.
 
 ### D. Installer, Build & CI (`install.sh`, `build_apk.sh`, `build-packages.yml`)
-- **`install.sh`:** `--clean`, `--local`; non-destructive pre-flight (`fw4`/`nft`, `apk`, storage/RAM, deps, single GitHub API meta, SHA256 verify for `sing-box` & remote `tar.gz`) before stopping/cleaning old install. Remote check & CI/build (`a592066`) parse optional `*` binary-mode prefix via `awk` (optional local `SHA256SUMS` uses `grep ' luci-app-singbox\.tar\.gz$'`).
+- **`install.sh`:** `--clean`, `--local`; non-destructive pre-flight (`fw4`/`nft`, `apk`/`opkg` auto-detect, `uclient-fetch -4` fallback, storage/RAM with `sing-box-tiny` fallback on tight flash `15MB..MIN_ERR_MB`, deps, single GitHub API meta, SHA256 verify for `sing-box` & remote `tar.gz`) before stopping/cleaning old install. Remote check & CI/build (`a592066`) parse optional `*` binary-mode prefix via `awk` (optional local `SHA256SUMS` uses `grep ' luci-app-singbox\.tar\.gz$'`).
 - **`build_apk.sh` / CI:** Deterministic `tar.gz`, OpenWrt 25.12 SDK (`sha256sums`), SHA256-verified `.srs` from `drostamani/sing-box-iran-rules`, `validate.js` + `sh -n`, `/etc/config/singbox` preserved (`preinst`/`postinst`), publishes `*.apk`, `luci-app-singbox.tar.gz`, `SHA256SUMS` on `v*` tags.
 
 ## 4. Red Lines (Anti-Regressions)
-- Never re-add `opkg`/`.ipk`, `hysteria.uc`/`xray.uc`/`awg.uc`, `routing.js`/`dns.js`/`settings.js`/`subsform.js`, or `luci.sbclient.json`.
+- Never re-add `.ipk` packaging, `hysteria.uc`/`xray.uc`/`awg.uc`, `routing.js`/`dns.js`/`settings.js`/`subsform.js`, or `luci.sbclient.json`.
 - Keep `prerouting` scoped to `lo` + LAN/guest zones, `99-singbox-offload.nft` on `ct state established,related`, no `wan->singbox`, and `fw4 check` before reload.
 - Never enable `output`/dnsmasq hijack before TCP+UDP readiness; never skip `sing-box check`, SHA256 checks, space check, or rollback snapshots.
 - Keep QUIC `tls.fragment*` stripped, VM `QUIC_GO_DISABLE_GSO=true`, single-port Hy2 free of `server_ports`/`hop_interval`, and `up_mbps`/`down_mbps <= 0` deleted.

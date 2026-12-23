@@ -9,6 +9,16 @@ export function file_exists(file_path) {
 	return true;
 };
 
+export function file_sig(file_path) {
+	try {
+		let st = fs.stat(file_path);
+		if (st && st.type === 'file') {
+			return '' + (st.size || 0) + ':' + (st.mtime || 0);
+		}
+	} catch (e) {}
+	return '';
+};
+
 export function read_file(file_path) {
 	let fp = fs.open(file_path, 'r');
 	if (!fp) return null;

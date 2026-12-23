@@ -64,6 +64,62 @@ function clash_auth_flag(secret) {
 	return " -H 'Authorization: Bearer " + util.sh_escape(secret) + "' ";
 }
 
+function semver_gt(a, b) {
+	let sa = replace('' + (a || ''), /^v/, '');
+	let sb = replace('' + (b || ''), /^v/, '');
+	let ma = match(sa, /([0-9]+)\.([0-9]+)\.([0-9]+)/);
+	let mb = match(sb, /([0-9]+)\.([0-9]+)\.([0-9]+)/);
+	if (!ma || !mb) return (length(sa) > 0 && sa !== sb);
+	for (let i = 1; i <= 3; i++) {
+		let na = int(ma[i] || '0');
+		let nb = int(mb[i] || '0');
+		if (na > nb) return true;
+		if (na < nb) return false;
+	}
+	return false;
+}
+
+function detect_core_capabilities() {
+	let bin_path = '/usr/bin/sing-box';
+	let sig = util.file_sig(bin_path);
+	let cache_path = '/tmp/singbox/core_caps.json';
+	if (length(sig) > 0) {
+		let cached = util.read_json(cache_path);
+		if (type(cached) === 'object' && cached.sig === sig && type(cached.clash_api) === 'boolean') {
+			return cached;
+		}
+	}
+
+	let ver_raw = util.exec_cmd(bin_path + ' version 2>/dev/null') || '';
+	let version = '';
+	let tags = '';
+	for (let line in split(ver_raw, '\n')) {
+		let tl = trim(line);
+		if (length(version) === 0 && index(tl, 'sing-box version') === 0) {
+			let mv = match(tl, /([0-9]+\.[0-9]+\.[0-9]+)/);
+			if (mv && mv[1]) version = mv[1];
+		} else if (index(tl, 'Tags:') === 0) {
+			tags = trim(substr(tl, 5));
+		}
+	}
+
+	let has_tags_line = length(tags) > 0;
+	let clash_api = has_tags_line ? (match(tags, /(^|,|\s)with_clash_api(,|\s|$)/) !== null) : true;
+	let variant = (has_tags_line && !clash_api) ? 'tiny' : 'full';
+	let caps = {
+		sig: sig,
+		version: version,
+		tags: tags,
+		clash_api: clash_api,
+		variant: variant
+	};
+	if (length(sig) > 0) {
+		util.exec_cmd('mkdir -p /tmp/singbox');
+		util.write_json(cache_path, caps);
+	}
+	return caps;
+}
+
 function now_ms() {
 	let raw = util.read_file('/proc/uptime');
 	if (raw) {
@@ -131,6 +187,8 @@ export function get_service_status() {
 	let cur_mode = trim('' + (m.mode || '')) || 'tproxy';
 	let cur_ipv6 = ('' + (m.ipv6_proxy || '0')) === '1';
 	let cur_disable_fakeip = ('' + (m.disable_fakeip || '1')) !== '0';
+	let caps = detect_core_capabilities();
+	let stats_source = 'none';
 
 	if (running) {
 		let pids = split(pid_str, '\n');
@@ -141,6 +199,11 @@ export function get_service_status() {
 			if (length(parts) > 1) {
 				memory = int(parts[1]) * 4; // RSS in KB
 			}
+		}
+		if (memory === 0) {
+			let pstatus = util.read_file('/proc/' + pid + '/status') || '';
+			let vm = match(pstatus, /VmRSS:\s*([0-9]+)\s*kB/);
+			if (vm && vm[1]) memory = int(vm[1]);
 		}
 
 		// Compute exact daemon uptime from /proc/uptime minus /proc/<pid>/stat start ticks (100Hz)
@@ -159,50 +222,61 @@ export function get_service_status() {
 			}
 		}
 
-		// Live Clash API telemetry using jsonfilter (avoids loading large connections array into ucode)
-		let clash_meta = get_clash_runtime_meta();
-		let clash_auth = clash_auth_flag(clash_meta.secret);
-		let conn_stats = util.exec_cmd(
-			"raw=$(curl -s -m 1" + clash_auth + "http://127.0.0.1:" + clash_meta.port + "/connections 2>/dev/null); " +
-			"if [ -n \"$raw\" ]; then " +
-			"printf '%s' \"$raw\" | jsonfilter -e 'dl=@.downloadTotal' -e 'ul=@.uploadTotal' -e 'mem=@.memory' 2>/dev/null; " +
-			"cnt=$(printf '%s' \"$raw\" | jsonfilter -e '@.connections[*].id' 2>/dev/null | wc -l); " +
-			"echo \"cnt=${cnt:-0}\"; " +
-			"fi"
-		);
-		if (conn_stats && length(trim(conn_stats)) > 0) {
-			for (let line in split(conn_stats, '\n')) {
-				let kv = split(trim(line), '=');
-				if (length(kv) === 2) {
-					let k = kv[0];
-					let v = replace(kv[1], /[';]/g, '');
-					if (k === 'dl') traffic.down = int(v || 0);
-					else if (k === 'ul') traffic.up = int(v || 0);
-					else if (k === 'cnt') connections_count = int(v || 0);
-					else if (k === 'mem' && memory === 0) memory = int(int(v || 0) / 1024);
-				}
-			}
-		}
-
-		let proxy_raw = util.exec_cmd('curl -s -m 1' + clash_auth + 'http://127.0.0.1:' + clash_meta.port + '/proxies/' + url_encode(clash_meta.selector_tag) + ' 2>/dev/null');
-		if (proxy_raw && length(trim(proxy_raw)) > 0) {
-			try {
-				let po = json(proxy_raw);
-				if (po && po.now) {
-					active_node = po.now;
-					if (active_node !== 'direct') {
-						let sub_raw = util.exec_cmd('curl -s -m 1' + clash_auth + 'http://127.0.0.1:' + clash_meta.port + '/proxies/' + url_encode(active_node) + ' 2>/dev/null');
-						if (sub_raw && length(trim(sub_raw)) > 0) {
-							try {
-								let po2 = json(sub_raw);
-								if (po2 && po2.now && po2.now !== active_node) {
-									resolved_node = po2.now;
-								}
-							} catch (e2) {}
-						}
+		if (caps.clash_api) {
+			// Live Clash API telemetry using jsonfilter (one key=value per line; works with OpenWrt 25.12 export format)
+			let clash_meta = get_clash_runtime_meta();
+			let clash_auth = clash_auth_flag(clash_meta.secret);
+			let conn_stats = util.exec_cmd(
+				"raw=$(curl -s -m 1" + clash_auth + "http://127.0.0.1:" + clash_meta.port + "/connections 2>/dev/null); " +
+				"if [ -n \"$raw\" ]; then " +
+				"dl=$(printf '%s' \"$raw\" | jsonfilter -e '@.downloadTotal' 2>/dev/null); " +
+				"ul=$(printf '%s' \"$raw\" | jsonfilter -e '@.uploadTotal' 2>/dev/null); " +
+				"mem=$(printf '%s' \"$raw\" | jsonfilter -e '@.memory' 2>/dev/null); " +
+				"cnt=$(printf '%s' \"$raw\" | jsonfilter -e '@.connections[*].id' 2>/dev/null | wc -l); " +
+				"printf 'dl=%s\\nul=%s\\nmem=%s\\ncnt=%s\\n' \"${dl:-0}\" \"${ul:-0}\" \"${mem:-0}\" \"${cnt:-0}\"; " +
+				"fi"
+			);
+			if (conn_stats && length(trim(conn_stats)) > 0) {
+				stats_source = 'clash_api';
+				for (let line in split(conn_stats, '\n')) {
+					let kv = split(trim(line), '=');
+					if (length(kv) === 2) {
+						let k = trim(kv[0]);
+						let v = replace(kv[1], /[^0-9]/g, '');
+						if (k === 'dl') traffic.down = int(v || 0);
+						else if (k === 'ul') traffic.up = int(v || 0);
+						else if (k === 'cnt') connections_count = int(v || 0);
+						else if (k === 'mem' && memory === 0) memory = int(int(v || 0) / 1024);
 					}
 				}
-			} catch (e) {}
+			}
+
+			let proxy_raw = util.exec_cmd('curl -s -m 1' + clash_auth + 'http://127.0.0.1:' + clash_meta.port + '/proxies/' + url_encode(clash_meta.selector_tag) + ' 2>/dev/null');
+			if (proxy_raw && length(trim(proxy_raw)) > 0) {
+				try {
+					let po = json(proxy_raw);
+					if (po && po.now) {
+						active_node = po.now;
+						if (active_node !== 'direct') {
+							let sub_raw = util.exec_cmd('curl -s -m 1' + clash_auth + 'http://127.0.0.1:' + clash_meta.port + '/proxies/' + url_encode(active_node) + ' 2>/dev/null');
+							if (sub_raw && length(trim(sub_raw)) > 0) {
+								try {
+									let po2 = json(sub_raw);
+									if (po2 && po2.now && po2.now !== active_node) {
+										resolved_node = po2.now;
+									}
+								} catch (e2) {}
+							}
+						}
+					}
+				} catch (e) {}
+			}
+		} else {
+			stats_source = 'tiny_no_clash';
+			active_node = trim('' + (m.current_node || '')) || 'auto';
+		}
+		if (length(active_node) === 0) {
+			active_node = trim('' + (m.current_node || '')) || 'auto';
 		}
 	}
 
@@ -217,6 +291,9 @@ export function get_service_status() {
 		mode: cur_mode,
 		ipv6_proxy: cur_ipv6,
 		disable_fakeip: cur_disable_fakeip,
+		clash_api_enabled: caps.clash_api,
+		core_variant: caps.variant,
+		stats_source: stats_source,
 		traffic: traffic
 	};
 };
@@ -484,12 +561,14 @@ export function generate_active_config(default_node) {
 	let mem_total_mb = get_mem_total_mb();
 	let wan_dns = detect_wan_dns();
 	let ntp_servers = get_ntp_servers();
+	let caps = detect_core_capabilities();
 	util.exec_cmd('mkdir -p /tmp/singbox');
 	let raw_profile = util.read_file('/etc/singbox/profile_raw.json');
 	if (raw_profile && parser.is_full_singbox_profile(raw_profile)) {
 		let full_obj = json(raw_profile);
 		let conf = parser.adapt_full_profile(full_obj, {
 			clash_api_port: feat.clash_port,
+			clash_api_enabled: caps.clash_api,
 			wan_dns: wan_dns,
 			ntp_servers: ntp_servers,
 			default_node: target_node,
@@ -518,6 +597,7 @@ export function generate_active_config(default_node) {
 		tproxy_port: tproxy_port,
 		mixed_port: mixed_port,
 		clash_api_port: clash_port,
+		clash_api_enabled: caps.clash_api,
 		bypass_iran: feat.bypass_iran,
 		block_ads: feat.block_ads,
 		default_node: target_node,
@@ -919,6 +999,7 @@ export function get_core_info() {
 	}
 	let flash_free_mb = match(df_kb, /^[0-9]+$/) ? int(int(df_kb) / 1024) : 0;
 	let is_full_profile = util.file_exists('/etc/singbox/profile_raw.json');
+	let caps = detect_core_capabilities();
 	return {
 		core_version: length(ver) > 0 ? ver : 'Sing-box Core Installed',
 		arch: arch,
@@ -928,7 +1009,9 @@ export function get_core_info() {
 		mem_avail_mb: mem_avail_mb,
 		flash_free_mb: flash_free_mb,
 		is_low_ram: (mem_total_mb > 0 && mem_total_mb <= 512),
-		is_full_profile: is_full_profile
+		is_full_profile: is_full_profile,
+		clash_api_enabled: caps.clash_api,
+		core_variant: caps.variant
 	};
 };
 
@@ -988,14 +1071,32 @@ export function check_core_update() {
 
 	let tag_name = release_obj.tag_name || '';
 	let latest_clean = replace(tag_name, /^v/, '');
-	let has_update = (length(latest_clean) > 0 && latest_clean !== cur_clean);
+	let has_update = semver_gt(latest_clean, cur_clean);
+
+	let panel_cur = raw_info.app_version || '1.0.0';
+	let panel_api_url = 'https://api.github.com/repos/drostamani/Luci-app-Singbox/releases/latest';
+	let panel_rel = null;
+	if (st.running) {
+		panel_rel = try_api_fetch(true, panel_api_url);
+	}
+	if (!panel_rel) {
+		panel_rel = try_api_fetch(false, panel_api_url);
+	}
+	let panel_latest = (panel_rel && panel_rel.tag_name) ? ('' + panel_rel.tag_name) : '';
+	let panel_latest_clean = replace(panel_latest, /^v/, '');
+	let panel_has_update = (length(panel_latest_clean) > 0 && semver_gt(panel_latest_clean, panel_cur));
+	let panel_url = (panel_rel && panel_rel.html_url) ? ('' + panel_rel.html_url) : 'https://github.com/drostamani/Luci-app-Singbox/releases';
 
 	return {
 		current_version: cur_clean,
 		latest_version: tag_name,
 		has_update: has_update,
 		release_notes: release_obj.body || '',
-		html_url: release_obj.html_url || 'https://github.com/SagerNet/sing-box/releases'
+		html_url: release_obj.html_url || 'https://github.com/SagerNet/sing-box/releases',
+		panel_current_version: panel_cur,
+		panel_latest_version: length(panel_latest) > 0 ? panel_latest : 'Unknown',
+		panel_has_update: panel_has_update,
+		panel_url: panel_url
 	};
 };
 
@@ -1839,10 +1940,12 @@ export function save_profile_content(profile_sec, content) {
 		let feat = get_features();
 		let ipv6_ok = has_global_ipv6();
 		let mem_total_mb = get_mem_total_mb();
+		let caps = detect_core_capabilities();
 		let test_conf = null;
 		if (parsed.is_full) {
 			test_conf = parser.adapt_full_profile(parsed.full_obj, {
 				clash_api_port: feat.clash_port,
+				clash_api_enabled: caps.clash_api,
 				wan_dns: detect_wan_dns(),
 				ntp_servers: get_ntp_servers(),
 				default_node: feat.current_node,
@@ -1864,6 +1967,7 @@ export function save_profile_content(profile_sec, content) {
 				tproxy_port: int(uci_get_port('main', 'tproxy_port', '1536')),
 				mixed_port: int(uci_get_port('main', 'mixed_port', '2080')),
 				clash_api_port: int(uci_get_port('main', 'clash_api_port', '9090')),
+				clash_api_enabled: caps.clash_api,
 				bypass_iran: feat.bypass_iran,
 				block_ads: feat.block_ads,
 				default_node: feat.current_node,

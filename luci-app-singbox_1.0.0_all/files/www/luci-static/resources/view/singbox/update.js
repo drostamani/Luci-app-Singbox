@@ -448,6 +448,27 @@ return view.extend({
 							E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0;' }, _('Latest release: ') + res.latest_version + ' (' + _('Installed: ') + res.current_version + ')')
 						]));
 					}
+
+					if (res.panel_latest_version && res.panel_latest_version !== 'Unknown') {
+						if (res.panel_has_update) {
+							updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #f59e0b; margin-top: 12px;' }, [
+								E('h4', { style: 'margin: 0; color: #f59e0b;' }, '🔔 ' + _('LuCI Panel Update Available: ') + res.panel_latest_version),
+								E('p', { class: 'sb-muted', style: 'margin: 6px 0;' }, _('Installed: ') + (res.panel_current_version || '-') + '  ➔  ' + _('Latest: ') + res.panel_latest_version),
+								E('a', {
+									href: res.panel_url || 'https://github.com/drostamani/Luci-app-Singbox/releases',
+									target: '_blank',
+									rel: 'noopener noreferrer',
+									class: 'sb-touch-btn sb-touch-btn-primary',
+									style: 'min-height: 40px; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center;'
+								}, '↗ ' + _('View Panel Release'))
+							]));
+						} else {
+							updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; margin-top: 12px;' }, [
+								E('p', { style: 'margin: 0; color: #10b981; font-weight: 600;' }, '✓ ' + _('LuCI Panel is up to date!')),
+								E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0;' }, _('Installed: ') + (res.panel_current_version || '-') + ' (' + _('Latest: ') + res.panel_latest_version + ')')
+							]));
+						}
+					}
 				}).catch(function(err) {
 					checkBtn.disabled = false;
 					checkBtn.innerHTML = '<span>🔍</span> ' + _('Check for Updates');
@@ -487,7 +508,7 @@ return view.extend({
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('Core Status')),
-				E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, _('Installed'))
+				E('span', { class: 'sb-stat-value', style: (inf.clash_api_enabled === false) ? 'color: #f59e0b;' : 'color: #10b981;' }, (inf.clash_api_enabled === false) ? _('Installed (Tiny · No Clash API)') : _('Installed (Full · Clash API)'))
 			])
 		]);
 

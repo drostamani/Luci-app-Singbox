@@ -954,12 +954,21 @@ export function adapt_full_profile(profile, opts) {
 		timestamp: true
 	};
 
-	// 1. Ensure Clash API & RAM cache_file are active
+	// 1. Ensure Clash API (only when supported by installed core) & RAM cache_file are active
 	if (!p.experimental) p.experimental = {};
-	p.experimental.clash_api = {
-		external_controller: '127.0.0.1:' + clash_api_port,
-		secret: ''
-	};
+	let clash_api_enabled = (options.clash_api_enabled !== false && options.clash_api_enabled !== 0 && options.clash_api_enabled !== '0');
+	if (clash_api_enabled) {
+		let prev_secret = '';
+		if (type(p.experimental.clash_api) === 'object' && p.experimental.clash_api.secret) {
+			prev_secret = '' + p.experimental.clash_api.secret;
+		}
+		p.experimental.clash_api = {
+			external_controller: '127.0.0.1:' + clash_api_port,
+			secret: prev_secret
+		};
+	} else {
+		delete p.experimental.clash_api;
+	}
 	if (!p.experimental.cache_file) {
 		p.experimental.cache_file = {
 			enabled: true,

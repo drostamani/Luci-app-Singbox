@@ -614,28 +614,32 @@ export function generate_config(opts) {
 	}
 
 	let is_log_disabled = (options.log_enabled === false || options.log_enabled === '0' || options.log_level === 'off');
+	let clash_api_enabled = (options.clash_api_enabled !== false && options.clash_api_enabled !== 0 && options.clash_api_enabled !== '0');
+	let experimental_cfg = {
+		cache_file: {
+			enabled: true,
+			path: '/tmp/singbox_cache.db',
+			store_fakeip: !disable_fakeip,
+			store_rdrc: false
+		},
+		debug: {
+			gc_percent: mem_prof.gc_percent,
+			memory_limit: mem_prof.memory_limit
+		}
+	};
+	if (clash_api_enabled) {
+		experimental_cfg.clash_api = {
+			external_controller: '127.0.0.1:' + clash_api_port,
+			secret: ''
+		};
+	}
 	let conf = {
 		log: {
 			disabled: is_log_disabled,
 			level: is_log_disabled ? 'panic' : (options.log_level || 'warn'),
 			timestamp: true
 		},
-		experimental: {
-			cache_file: {
-				enabled: true,
-				path: '/tmp/singbox_cache.db',
-				store_fakeip: !disable_fakeip,
-				store_rdrc: false
-			},
-			clash_api: {
-				external_controller: '127.0.0.1:' + clash_api_port,
-				secret: ''
-			},
-			debug: {
-				gc_percent: mem_prof.gc_percent,
-				memory_limit: mem_prof.memory_limit
-			}
-		},
+		experimental: experimental_cfg,
 		dns: {
 			servers: dns_servers,
 			rules: dns_rules,

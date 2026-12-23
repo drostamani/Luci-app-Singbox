@@ -1,6 +1,6 @@
 #!/bin/sh
-# Universal High-Speed Installer for luci-app-singbox on OpenWrt 25.12+ (apk)
-# Supports: apk (25.12+) & fw4 (nftables) | Offline local archive & GitHub online install
+# Universal High-Speed Installer for luci-app-singbox on OpenWrt (fw4 / nftables)
+# Supports: apk (25.12+) & opkg (fw4) | Offline local archive & GitHub online install
 # Architectures: x86_64, aarch64/arm64, armv7, armv6, mips, mipsel, mips64, riscv64, i386
 set -e
 
@@ -46,13 +46,50 @@ echo "=========================================================="
 
 # 0. Non-destructive pre-flight compatibility & storage checks
 if ! command -v fw4 >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
-	echo "[ERROR] fw4/nftables not found. OpenWrt 25.12+ (firewall4) is required." >&2
+	echo "[ERROR] fw4/nftables not found. OpenWrt with firewall4 (fw4/nftables) is required." >&2
 	exit 1
 fi
-if ! command -v apk >/dev/null 2>&1; then
-	echo "[ERROR] Requires OpenWrt 25.12+ (apk). Legacy opkg / OpenWrt 24.x and older are not supported." >&2
+PKG_MGR=""
+if command -v apk >/dev/null 2>&1; then
+	PKG_MGR="apk"
+elif command -v opkg >/dev/null 2>&1; then
+	PKG_MGR="opkg"
+else
+	echo "[ERROR] Neither apk (OpenWrt 25.12+) nor opkg (OpenWrt fw4) package manager found." >&2
 	exit 1
 fi
+
+pkg_is_installed() {
+	if [ "$PKG_MGR" = "apk" ]; then
+		apk info -e "$1" >/dev/null 2>&1
+	else
+		opkg status "$1" 2>/dev/null | grep -q '^Status:.* installed$'
+	fi
+}
+
+pkg_update() {
+	if [ "$PKG_MGR" = "apk" ]; then
+		apk update
+	else
+		opkg update
+	fi
+}
+
+pkg_install() {
+	if [ "$PKG_MGR" = "apk" ]; then
+		apk add "$@"
+	else
+		opkg install "$@"
+	fi
+}
+
+pkg_remove() {
+	if [ "$PKG_MGR" = "apk" ]; then
+		apk del "$@"
+	else
+		opkg remove "$@"
+	fi
+}
 
 semver_to_num() {
 	echo "$1" | sed 's/^v//; s/-.*$//' | awk -F. '{if ($1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) printf "%d%02d%02d", $1, $2, ($3 ~ /^[0-9]+$/ ? $3 : 0)}'
@@ -68,6 +105,7 @@ RAM_MB="$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || ec
 echo "==> Hardware: Arch=${RAW_ARCH}, RAM=${RAM_MB}MB, FreeStorage=${FREE_MB}MB (${OVL_FS:-unknown})"
 
 HAS_CORE=0
+USE_TINY_FALLBACK=0
 if [ -f /usr/bin/sing-box ] || command -v sing-box >/dev/null 2>&1; then
 	HAS_CORE=1
 fi
@@ -82,9 +120,12 @@ if [ "$HAS_CORE" -eq 0 ]; then
 			MIN_WARN_MB=105
 			;;
 	esac
-	if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt "$MIN_ERR_MB" ]; then
-		echo "[ERROR] Insufficient storage (${FREE_MB}MB free on ${OVL_FS:-overlay}). Uninstalled Sing-box core + SRS rules + dependencies require at least ${MIN_ERR_MB}MB free here (or ~90-100MB uncompressed). Aborting." >&2
+	if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 15 ]; then
+		echo "[ERROR] Insufficient storage (${FREE_MB}MB free on ${OVL_FS:-overlay}). At least 15MB is required even for sing-box-tiny + LuCI app. Aborting." >&2
 		exit 1
+	elif [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt "$MIN_ERR_MB" ]; then
+		USE_TINY_FALLBACK=1
+		echo "[WARN] Low storage (${FREE_MB}MB free on ${OVL_FS:-overlay}; full sing-box needs ~${MIN_ERR_MB}MB). Falling back to feed 'sing-box-tiny' (no Clash API telemetry)."
 	elif [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt "$MIN_WARN_MB" ]; then
 		echo "[WARN] Tight storage (${FREE_MB}MB free on ${OVL_FS:-overlay}). ~${MIN_WARN_MB}MB is recommended when installing Sing-box core + SRS rules."
 	fi
@@ -117,23 +158,30 @@ EOF
 	return "$rc"
 }
 
-echo "==> Detected apk package manager (OpenWrt 25.12+)"
-CRIT_APK="curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
-OPT_APK="kmod-tcp-bbr kmod-sched tc-tiny conntrack"
-if ! apk info -e $CRIT_APK $OPT_APK >/dev/null 2>&1; then
-	if ! (apk update && apk add $CRIT_APK); then
-		echo "[WARN] apk install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
-		with_ipv4_fetch sh -c "apk update && apk add $CRIT_APK" || true
+echo "==> Detected ${PKG_MGR} package manager (fw4/nftables)"
+CRIT_PKGS="curl ca-certificates ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode"
+OPT_PKGS="kmod-tcp-bbr kmod-sched tc-tiny conntrack"
+ALL_INSTALLED=1
+for pkg in $CRIT_PKGS $OPT_PKGS; do
+	if ! pkg_is_installed "$pkg"; then
+		ALL_INSTALLED=0
+		break
 	fi
-	if ! (apk add $OPT_APK 2>/dev/null); then
-		with_ipv4_fetch apk add $OPT_APK 2>/dev/null || true
+done
+if [ "$ALL_INSTALLED" -eq 0 ]; then
+	if ! (pkg_update && pkg_install $CRIT_PKGS); then
+		echo "[WARN] ${PKG_MGR} install failed (possible broken IPv6 uplink); retrying with IPv4-only fetch..."
+		with_ipv4_fetch sh -c "${PKG_MGR} update && ${PKG_MGR} $( [ "$PKG_MGR" = "apk" ] && echo add || echo install ) $CRIT_PKGS" || true
+	fi
+	if ! (pkg_install $OPT_PKGS 2>/dev/null); then
+		with_ipv4_fetch sh -c "${PKG_MGR} $( [ "$PKG_MGR" = "apk" ] && echo add || echo install ) $OPT_PKGS" 2>/dev/null || true
 	fi
 else
 	echo "==> Required runtime packages & kernel modules already installed."
 fi
 MISSING_CRIT=""
 for pkg in curl ip-full nftables kmod-nft-tproxy kmod-nft-socket kmod-tun ucode ucode-mod-fs ucode-mod-uci rpcd-mod-ucode; do
-	if ! apk info -e "$pkg" >/dev/null 2>&1; then
+	if ! pkg_is_installed "$pkg"; then
 		MISSING_CRIT="${MISSING_CRIT} ${pkg}"
 	fi
 done
@@ -194,7 +242,9 @@ fi
 
 # 3b. Stage & verify new Sing-box binary BEFORE stopping running service
 STAGED_CORE_BIN=""
-if [ "$NEED_CORE" -eq 1 ]; then
+if [ "$NEED_CORE" -eq 1 ] && [ "$USE_TINY_FALLBACK" -eq 1 ]; then
+	echo "==> Skipping full GitHub binary download due to low free storage (${FREE_MB}MB); will install feed sing-box-tiny."
+elif [ "$NEED_CORE" -eq 1 ]; then
 	if [ -z "$SB_ARCH" ]; then
 		echo "[WARN] Unsupported CPU arch '$RAW_ARCH' for automatic core download. Will try feed install."
 	else
@@ -327,10 +377,10 @@ rm -f /www/luci-static/resources/view/singbox/routing.js \
 	/usr/share/ucode/singbox/awg.uc \
 	/usr/bin/sing-box.new 2>/dev/null || true
 
-if apk info -e luci-app-singbox >/dev/null 2>&1; then
+if pkg_is_installed luci-app-singbox; then
 	if [ "$CLEAN_INSTALL" -eq 1 ]; then
-		apk del luci-app-singbox >/dev/null 2>&1 || true
-	else
+		pkg_remove luci-app-singbox >/dev/null 2>&1 || true
+	elif [ "$PKG_MGR" = "apk" ]; then
 		apk fix luci-app-singbox >/dev/null 2>&1 || true
 	fi
 fi
@@ -350,7 +400,12 @@ if [ -n "$STAGED_CORE_BIN" ]; then
 	echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box (atomic swap)"
 	rm -rf "$CORE_TAR" "$CORE_EXTRACT"
 elif [ "$NEED_CORE" -eq 1 ]; then
-	apk add sing-box 2>/dev/null || true
+	if [ "$USE_TINY_FALLBACK" -eq 1 ]; then
+		echo "==> Installing feed sing-box-tiny (low-storage fallback)..."
+		pkg_install sing-box-tiny 2>/dev/null || pkg_install sing-box 2>/dev/null || true
+	else
+		pkg_install sing-box 2>/dev/null || pkg_install sing-box-tiny 2>/dev/null || true
+	fi
 	if command -v sing-box >/dev/null 2>&1; then
 		FEED_VER="$(sing-box version 2>/dev/null | awk 'NR==1{print $3}')"
 		FEED_NUM="$(semver_to_num "$FEED_VER")"
@@ -359,6 +414,9 @@ elif [ "$NEED_CORE" -eq 1 ]; then
 			exit 1
 		fi
 		echo "==> Installed feed Sing-box v${FEED_VER}"
+	else
+		echo "[ERROR] Neither sing-box nor sing-box-tiny could be installed from ${PKG_MGR} feeds." >&2
+		exit 1
 	fi
 fi
 
