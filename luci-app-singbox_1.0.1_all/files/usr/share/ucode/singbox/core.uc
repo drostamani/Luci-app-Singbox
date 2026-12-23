@@ -985,7 +985,7 @@ export function get_core_info() {
 	let ver = trim(util.exec_cmd('/usr/bin/sing-box version 2>/dev/null | head -n 1'));
 	let arch = trim(util.exec_cmd('uname -m'));
 	let os_ver = trim(util.exec_cmd('. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION"'));
-	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.0');
+	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.1');
 	let mem_raw = util.read_file('/proc/meminfo') || '';
 	let mem_total_mb = 0;
 	let mem_avail_mb = 0;
@@ -1073,7 +1073,7 @@ export function check_core_update() {
 	let latest_clean = replace(tag_name, /^v/, '');
 	let has_update = semver_gt(latest_clean, cur_clean);
 
-	let panel_cur = raw_info.app_version || '1.0.0';
+	let panel_cur = raw_info.app_version || '1.0.1';
 	let panel_api_url = 'https://api.github.com/repos/drostamani/Luci-app-Singbox/releases/latest';
 	let panel_rel = null;
 	if (st.running) {

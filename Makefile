@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox
-PKG_VERSION:=1.0.0
+PKG_VERSION:=1.0.1
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
@@ -31,7 +31,7 @@ endef
 
 define Package/luci-app-singbox/install
 	$(INSTALL_DIR) $(1)
-	$(CP) ./luci-app-singbox_1.0.0_all/files/. $(1)/
+	$(CP) ./luci-app-singbox_1.0.1_all/files/. $(1)/
 	chmod 755 $(1)/etc/init.d/singbox \
 		$(1)/usr/bin/singbox-ctl \
 		$(1)/usr/share/singbox/firewall.include \

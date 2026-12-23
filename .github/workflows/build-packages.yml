@@ -26,11 +26,11 @@ jobs:
           fi
           sh -n install.sh
           sh -n build_apk.sh
-          sh -n luci-app-singbox_1.0.0_all/install.sh
-          sh -n luci-app-singbox_1.0.0_all/files/etc/init.d/singbox
-          sh -n luci-app-singbox_1.0.0_all/files/etc/hotplug.d/iface/30-singbox
-          sh -n luci-app-singbox_1.0.0_all/files/etc/uci-defaults/99_singbox
-          sh -n luci-app-singbox_1.0.0_all/files/usr/share/singbox/firewall.include
+          sh -n luci-app-singbox_1.0.1_all/install.sh
+          sh -n luci-app-singbox_1.0.1_all/files/etc/init.d/singbox
+          sh -n luci-app-singbox_1.0.1_all/files/etc/hotplug.d/iface/30-singbox
+          sh -n luci-app-singbox_1.0.1_all/files/etc/uci-defaults/99_singbox
+          sh -n luci-app-singbox_1.0.1_all/files/usr/share/singbox/firewall.include
 
       - name: Download, verify & extract OpenWrt 25.12 SDK
         run: |
