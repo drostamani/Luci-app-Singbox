@@ -26,11 +26,11 @@ jobs:
           fi
           sh -n install.sh
           sh -n build_apk.sh
-          sh -n luci-app-singbox_1.1.0_all/install.sh
-          sh -n luci-app-singbox_1.1.0_all/files/etc/init.d/singbox
-          sh -n luci-app-singbox_1.1.0_all/files/etc/hotplug.d/iface/30-singbox
-          sh -n luci-app-singbox_1.1.0_all/files/etc/uci-defaults/99_singbox
-          sh -n luci-app-singbox_1.1.0_all/files/usr/share/singbox/firewall.include
+          sh -n luci-app-singbox_1.0.0_all/install.sh
+          sh -n luci-app-singbox_1.0.0_all/files/etc/init.d/singbox
+          sh -n luci-app-singbox_1.0.0_all/files/etc/hotplug.d/iface/30-singbox
+          sh -n luci-app-singbox_1.0.0_all/files/etc/uci-defaults/99_singbox
+          sh -n luci-app-singbox_1.0.0_all/files/usr/share/singbox/firewall.include
 
       - name: Download, verify & extract OpenWrt 25.12 SDK
         run: |
@@ -97,15 +97,30 @@ jobs:
           make_latest: true
           name: "Luci-app-Singbox ${{ github.ref_name }}"
           body: |
-            ### Luci-app-Singbox ${{ github.ref_name }} (OpenWrt 25.12+ APK)
+            ### Luci-app-Singbox ${{ github.ref_name }} — First Official Release (OpenWrt 25.12+ APK)
 
             - **Exclusive Platform:** OpenWrt 25.12+ (`apk` + `fw4` / `nftables`)
             - **Core Engine:** Sing-box `v1.14.8+` (auto-resolved latest release with SHA256 verification)
-            - **Highlights (Phases 1–5):**
-              - Fixed `99_singbox` UCI `mtu_fix` quoting bug that caused `fw4` to skip the `lan` zone on fresh routers
-              - Reordered `99_singbox` before `sysctl -p` and added `fw4 check` guard prior to `fw4 reload`
-              - Hardened `install.sh` with dynamic `/overlay` storage thresholds, IPv4 fallback (`uclient-fetch -4`) for `apk`, and strict critical module checks (`kmod-nft-tproxy`, `kmod-nft-socket`, `kmod-tun`, `ip-full`, `curl`)
-              - Added 6-tier `GOMEMLIMIT`, auto-VM `QUIC_GO_DISABLE_GSO`, `udp_timeout: 3m`, ACL hardening, and UI/accessibility polish
+            - **Security & Firewall Hardening:**
+              - Scoped `prerouting` TPROXY and `99-singbox-tproxy.nft` strictly to `lo` and all LAN/guest zones (blocking WAN ingress exposure)
+              - Removed unsolicited `wan -> singbox` forwarding and RFC1918 `wan -> wan` / `forward=ACCEPT` mutations
+              - Restricted `99-singbox-offload.nft` to `ct state established,related`
+              - Enforced `SHA256SUMS` verification on both `sing-box` and `luci-app-singbox.tar.gz` before stopping/replacing existing installs
+              - Full `fw4 check` guard prior to `fw4 reload` and ACL least-privilege alignment
+            - **Core & Lifecycle Reliability:**
+              - Atomic `util.write_file()`, `flock`-safe cron updates, safe `upgrade_core` stop + space check + atomic binary swap with rollback
+              - Deferred UCI commits & full rollback on `sing-box check`/start failures; removed stale `profile_raw.json` when deleting last profile
+              - Unified `tproxy` default mode, Clash API auth/selector handling, fixed parsers/Clash YAML/single-port Hysteria 2/IPv6 private-range ordering
+              - 7-tier `GOMEMLIMIT`/`GOGC`, auto-VM `QUIC_GO_DISABLE_GSO`, TCP+UDP readiness checks (preventing DNS blackhole on timeout)
+            - **Mobile-First LuCI UI/UX:**
+              - 6-tab responsive interface (`Overview`, `Nodes`, `Profiles`, `Tools`, `System`, `Activity`) with live SVG throughput sparklines
+              - Light & dark theme contrast tokens, multi-container theme detection, logical RTL CSS, keyboard-accessible sub-tabs
+              - Confirmation modals for Stop/Restart/Close-All/Delete, `Nodes` search + quick `Auto`/`Direct` buttons, `Activity` filters/pause/copy
+              - `safe-area-inset-bottom` mobile dock with modal-safe `z-index`
+            - **Build & CI Hygiene:**
+              - Deterministic source-built `luci-app-singbox.tar.gz` and OpenWrt 25.12 `.apk` with `SHA256SUMS`
+              - Latest `.srs` rule-sets fetched and SHA256-verified from `drostamani/sing-box-iran-rules`
+              - Built-in `validate.js` and `sh -n` CI gates
           files: |
             release_assets/*.apk
             release_assets/luci-app-singbox.tar.gz

@@ -467,7 +467,7 @@ return view.extend({
 		const hardwareGrid = E('div', { class: 'sb-stats-grid', style: 'margin-top: 0; margin-bottom: 16px;' }, [
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('LuCI App Version')),
-				E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.1.0')
+				E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.0')
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('CPU Architecture')),

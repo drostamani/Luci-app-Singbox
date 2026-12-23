@@ -3,7 +3,7 @@ set -eu
 
 REPO_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 VER="$(tr -d '\r\n ' < "${REPO_DIR}/VERSION")"
-[ -n "$VER" ] || VER="1.1.0"
+[ -n "$VER" ] || VER="1.0.0"
 
 TMP_DIR="/tmp/sb_apk_build_$$"
 rm -rf "$TMP_DIR"

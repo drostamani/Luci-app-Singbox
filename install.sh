@@ -4,7 +4,7 @@
 # Architectures: x86_64, aarch64/arm64, armv7, armv6, mips, mipsel, mips64, riscv64, i386
 set -e
 
-APP_VER="1.1.0"
+APP_VER="1.0.0"
 SB_VER="1.14.8"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 CORE_TAR="/tmp/sing-box-core.tar.gz"

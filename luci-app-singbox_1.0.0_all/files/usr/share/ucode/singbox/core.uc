@@ -905,7 +905,7 @@ export function get_core_info() {
 	let ver = trim(util.exec_cmd('/usr/bin/sing-box version 2>/dev/null | head -n 1'));
 	let arch = trim(util.exec_cmd('uname -m'));
 	let os_ver = trim(util.exec_cmd('. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION"'));
-	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.1.0');
+	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.0');
 	let mem_raw = util.read_file('/proc/meminfo') || '';
 	let mem_total_mb = 0;
 	let mem_avail_mb = 0;
