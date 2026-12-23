@@ -155,10 +155,19 @@ export function generate_config(opts) {
 				if (ob.down_mbps !== null && ob.down_mbps <= 0) delete ob.down_mbps;
 				if (ob.type === 'hysteria2') {
 					let sp = parser.normalize_hy2_server_ports(ob.server_ports, ob.server_port);
-					if (length(sp) > 0) {
+					let is_multi = false;
+					if (length(sp) > 1) is_multi = true;
+					else if (length(sp) === 1) {
+						let mp = split(sp[0], ':');
+						if (length(mp) === 2 && mp[0] !== mp[1]) is_multi = true;
+					}
+					if (is_multi) {
 						ob.server_ports = sp;
 						delete ob.server_port;
 						if (!ob.hop_interval) ob.hop_interval = '45s';
+					} else {
+						delete ob.server_ports;
+						delete ob.hop_interval;
 					}
 				}
 			}
@@ -249,6 +258,18 @@ export function generate_config(opts) {
 		});
 	}
 
+	push(rules, {
+		ip_is_private: true,
+		outbound: 'direct'
+	});
+	push(rules, {
+		ip_cidr: [
+			'224.0.0.0/4',
+			'240.0.0.0/4'
+		],
+		outbound: 'direct'
+	});
+
 	if (!ipv6_proxy && options.dns_strategy !== 'prefer_ipv6') {
 		push(rules, {
 			ip_version: 6,
@@ -262,18 +283,6 @@ export function generate_config(opts) {
 			outbound: 'direct'
 		});
 	}
-
-	push(rules, {
-		ip_is_private: true,
-		outbound: 'direct'
-	});
-	push(rules, {
-		ip_cidr: [
-			'224.0.0.0/4',
-			'240.0.0.0/4'
-		],
-		outbound: 'direct'
-	});
 
 	if (block_quic) {
 		push(rules, {
@@ -600,7 +609,7 @@ export function generate_config(opts) {
 	let dns_strat = options.dns_strategy || 'prefer_ipv4';
 	if (ipv6_proxy && dns_strat === 'ipv4_only') {
 		dns_strat = 'prefer_ipv4';
-	} else if (!ipv6_proxy) {
+	} else if (!ipv6_proxy && dns_strat !== 'prefer_ipv6') {
 		dns_strat = 'ipv4_only';
 	}
 

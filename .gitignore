@@ -3,3 +3,8 @@
 .agents/
 AGENTS.md
 PROJECT_MEMORY.md
+
+# Built package artifacts & compiled rule-sets (fetched/built in CI or build_apk.sh)
+*.apk
+*.tar.gz
+*.srs

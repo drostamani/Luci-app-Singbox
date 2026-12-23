@@ -21,14 +21,26 @@ fi
 
 [ "$(uci -q get singbox.main.enabled)" = "1" ] || exit 0
 
-# Debounce boot-time double restart when S99singbox just started (<15s ago) and WAN DNS didn't change
-if [ "$INTERFACE" != "wan6" ] && [ -f /var/run/singbox_start_ts ] && pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
+# Debounce boot-time and rapid WAN bounce restarts across all WAN interfaces (including wan6)
+if [ "$INTERFACE" = "wan6" ] && [ "$(uci -q get singbox.main.ipv6_proxy 2>/dev/null || echo 0)" != "1" ]; then
+	exit 0
+fi
+
+LOCK_DIR="/var/run/singbox_hotplug.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+	exit 0
+fi
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+
+if [ -f /var/run/singbox_start_ts ] && pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
 	_now="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
 	_st="$(cat /var/run/singbox_start_ts 2>/dev/null || echo 0)"
 	if [ $(( _now - _st )) -lt 15 ]; then
-		_cur_dns="$(awk '/^nameserver/{print $2; exit}' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null || true)"
+		_cur_dns="$(awk '/^nameserver[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/{if ($2 !~ /^127\./) {print $2; exit}}' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null || true)"
 		_last_dns="$(cat /tmp/singbox/last_dns 2>/dev/null || true)"
-		[ -n "$_cur_dns" ] && [ "$_cur_dns" = "$_last_dns" ] && exit 0
+		if [ "$INTERFACE" = "wan6" ] || { [ -n "$_cur_dns" ] && [ "$_cur_dns" = "$_last_dns" ]; }; then
+			exit 0
+		fi
 	fi
 fi
 

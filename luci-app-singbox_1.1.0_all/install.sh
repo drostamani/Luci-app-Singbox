@@ -5,6 +5,13 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "==> Installing luci-app-singbox files..."
 IS_FRESH_INSTALL=1
+restore_uci_on_err() {
+	if [ -f /tmp/singbox.uci.bak ]; then
+		cp /tmp/singbox.uci.bak /etc/config/singbox 2>/dev/null || true
+		rm -f /tmp/singbox.uci.bak 2>/dev/null || true
+	fi
+}
+trap restore_uci_on_err EXIT INT TERM
 if [ -s /etc/config/singbox ] && uci -q show singbox >/dev/null 2>&1; then
 	cp /etc/config/singbox /tmp/singbox.uci.bak
 	IS_FRESH_INSTALL=0
@@ -23,6 +30,7 @@ elif [ "$IS_FRESH_INSTALL" -eq 1 ]; then
 		uci -q set singbox.main.log_enabled='0' && uci commit singbox || true
 	fi
 fi
+trap - EXIT INT TERM
 
 chmod 755 /etc/init.d/singbox /usr/bin/singbox-ctl /usr/share/singbox/firewall.include /etc/uci-defaults/99_singbox /etc/hotplug.d/iface/30-singbox /usr/share/rpcd/ucode/luci.sbclient
 chmod 644 /etc/sysctl.d/99-singbox.conf 2>/dev/null || true

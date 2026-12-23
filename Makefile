@@ -15,7 +15,7 @@ define Package/luci-app-singbox
 	SUBMENU:=3. Applications
 	TITLE:=LuCI Support for Sing-box Universal Proxy Client
 	PKGARCH:=all
-	DEPENDS:=+curl +ca-certificates +ucode +ucode-mod-fs +ucode-mod-uci +rpcd-mod-ucode +ip-full +nftables +kmod-nft-tproxy +kmod-nft-socket +kmod-tun
+	DEPENDS:=+luci-base +curl +ca-certificates +ucode +ucode-mod-fs +ucode-mod-uci +rpcd-mod-ucode +ip-full +nftables +kmod-nft-tproxy +kmod-nft-socket +kmod-tun
 endef
 
 define Package/luci-app-singbox/description
@@ -69,6 +69,7 @@ define Package/luci-app-singbox/postinst
 	fi
 	/etc/init.d/rpcd restart 2>/dev/null || true
 	/etc/init.d/uhttpd restart 2>/dev/null || true
+	[ "$$(uci -q get singbox.main.enabled 2>/dev/null)" = "1" ] && /etc/init.d/singbox restart >/dev/null 2>&1 || true
 }
 exit 0
 endef
@@ -81,10 +82,16 @@ define Package/luci-app-singbox/prerm
 	rm -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft 2>/dev/null || true
 	rm -f /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft 2>/dev/null || true
 	uci -q delete firewall.singbox_inc 2>/dev/null || true
+	uci -q delete firewall.singbox_fwd_lan 2>/dev/null || true
+	uci -q delete firewall.singbox_fwd_lan_in 2>/dev/null || true
+	uci -q delete firewall.singbox_fwd_wan 2>/dev/null || true
+	uci -q delete firewall.singbox_fwd_wan_in 2>/dev/null || true
+	uci -q delete firewall.singbox 2>/dev/null || true
 	uci commit firewall 2>/dev/null || true
 	if [ -f /etc/crontabs/root ]; then
-		grep -v 'singbox-ctl sub-update' /etc/crontabs/root > /tmp/sb_cron.tmp 2>/dev/null || true
-		mv /tmp/sb_cron.tmp /etc/crontabs/root 2>/dev/null || true
+		grep -v 'singbox-ctl sub-update' /etc/crontabs/root > /tmp/sb_cron_rm.tmp 2>/dev/null || true
+		mv -f /tmp/sb_cron_rm.tmp /etc/crontabs/root 2>/dev/null || true
+		/etc/init.d/cron reload >/dev/null 2>&1 || true
 	fi
 	rm -rf /tmp/singbox /tmp/singbox_cache.db /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
 	fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1 || true

@@ -29,11 +29,8 @@ uci -q get firewall.singbox_fwd_lan_in >/dev/null || {
 	uci set firewall.singbox_fwd_lan_in.src='singbox'
 	uci set firewall.singbox_fwd_lan_in.dest='lan'
 }
-uci -q get firewall.singbox_fwd_wan >/dev/null || {
-	uci set firewall.singbox_fwd_wan=forwarding
-	uci set firewall.singbox_fwd_wan.src='wan'
-	uci set firewall.singbox_fwd_wan.dest='singbox'
-}
+# Remove legacy unsolicited WAN -> singbox forwarding if present
+uci -q delete firewall.singbox_fwd_wan 2>/dev/null || true
 uci -q get firewall.singbox_fwd_wan_in >/dev/null || {
 	uci set firewall.singbox_fwd_wan_in=forwarding
 	uci set firewall.singbox_fwd_wan_in.src='singbox'
@@ -50,11 +47,16 @@ uci commit firewall
 
 if [ -d /usr/share/nftables.d ]; then
 	mkdir -p /usr/share/nftables.d/chain-pre/input /usr/share/nftables.d/chain-pre/forward
-	echo 'meta mark 0x2024 accept comment "!singbox: Bypass syn_flood for TPROXY packets"' > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+	SB_MODE="$(uci -q get singbox.main.mode 2>/dev/null || echo tproxy)"
+	if [ "$SB_MODE" = "tproxy" ]; then
+		echo 'iifname { "lo", "br-lan" } meta mark 0x2024 accept comment "!singbox: Bypass syn_flood for LAN TPROXY packets"' > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+	else
+		rm -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft 2>/dev/null || true
+	fi
 	cat << 'EOF' > /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft
-meta mark { 0x2024, 0x2025 } accept comment "!singbox: Bypass flow_offloading for TPROXY traffic"
-iifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN ingress"
-oifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN egress"
+ct state established,related meta mark { 0x2024, 0x2025 } accept comment "!singbox: Bypass flow_offloading for established TPROXY traffic"
+ct state established,related iifname "tun0" accept comment "!singbox: Bypass flow_offloading for established TUN ingress"
+ct state established,related oifname "tun0" accept comment "!singbox: Bypass flow_offloading for established TUN egress"
 EOF
 fi
 
@@ -145,6 +147,15 @@ fi
 
 modprobe tcp_bbr 2>/dev/null || true
 modprobe sch_fq 2>/dev/null || true
+# Only persist fq/bbr sysctl lines when kernel modules are actually available
+if [ -f /etc/sysctl.d/99-singbox.conf ]; then
+	if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+		sed -i '/^net\.ipv4\.tcp_congestion_control=bbr$/d' /etc/sysctl.d/99-singbox.conf 2>/dev/null || true
+	fi
+	if ! lsmod 2>/dev/null | grep -q '^sch_fq ' && [ ! -d /sys/module/sch_fq ]; then
+		sed -i '/^net\.core\.default_qdisc=fq$/d' /etc/sysctl.d/99-singbox.conf 2>/dev/null || true
+	fi
+fi
 rm -f /cache.db 2>/dev/null || true
 [ -f /etc/sysctl.d/99-singbox.conf ] && sysctl -p /etc/sysctl.d/99-singbox.conf >/dev/null 2>&1 || true
 /etc/init.d/singbox enable 2>/dev/null || true

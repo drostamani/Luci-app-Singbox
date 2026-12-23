@@ -20,25 +20,42 @@ return view.extend({
 		const features = data[2] || { bypass_iran: true, block_ads: true, current_node: 'auto' };
 		const profiles = data[3] || [];
 
+		let curFeatures = Object.assign({}, features);
 		let currentRunning = status.running === true;
 
-		// 1. Hero Power Button (Touch-Friendly for Mobile)
+		function executeServiceAction(nextAct) {
+			const modalTitle = (nextAct === 'restart') ? _('Restarting...') : _('Applying...');
+			const modalMsg = (nextAct === 'restart') ? _('Restarting service...') : _('Please wait...');
+			ui.showModal(modalTitle, [E('p', { class: 'spinning' }, modalMsg)]);
+			sb.callAction(nextAct).then(function() {
+				window.setTimeout(function() {
+					refreshDashboard().then(ui.hideModal);
+				}, (nextAct === 'restart') ? 1400 : 1200);
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', {}, e.message || e));
+				ui.hideModal();
+			});
+		}
+
+		// 1. Hero Power Button (Touch-Friendly for Mobile, with Stop confirmation)
 		const powerDot = E('span', { class: currentRunning ? 'sb-pulse-dot sb-pulse-green' : 'sb-pulse-dot sb-pulse-red' });
 		const powerLabel = E('span', {}, currentRunning ? _('Stop Sing-box (Connected)') : _('Start Sing-box (Tap to Connect)'));
 
 		const powerBtn = E('button', {
+			type: 'button',
 			class: currentRunning ? 'sb-power-btn sb-power-stop' : 'sb-power-btn sb-power-start',
 			click: function() {
-				const nextAct = currentRunning ? 'stop' : 'start';
-				ui.showModal(_('Applying...'), [E('p', { class: 'spinning' }, _('Please wait...'))]);
-				sb.callAction(nextAct).then(function() {
-					window.setTimeout(function() {
-						refreshDashboard().then(ui.hideModal);
-					}, 1200);
-				}).catch(function(e) {
-					ui.addNotification(null, E('p', {}, e.message || e));
-					ui.hideModal();
-				});
+				if (currentRunning) {
+					ui.showModal(_('Stop Sing-box?'), [
+						E('p', {}, _('Stopping Sing-box will disconnect proxy traffic for all LAN devices on this router.')),
+						E('div', { class: 'right', style: 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;' }, [
+							E('button', { type: 'button', class: 'cbi-button cbi-button-neutral', click: ui.hideModal }, _('Cancel')),
+							E('button', { type: 'button', class: 'sb-touch-btn sb-power-stop', click: function() { executeServiceAction('stop'); } }, _('Stop Service'))
+						])
+					]);
+					return;
+				}
+				executeServiceAction('start');
 			}
 		}, [
 			powerDot,
@@ -46,22 +63,29 @@ return view.extend({
 		]);
 
 		const restartBtn = E('button', {
+			type: 'button',
 			class: 'sb-restart-btn',
 			click: function() {
-				ui.showModal(_('Restarting...'), [E('p', { class: 'spinning' }, _('Restarting service...'))]);
-				sb.callAction('restart').then(function() {
-					window.setTimeout(function() {
-						refreshDashboard().then(ui.hideModal);
-					}, 1400);
-				}).catch(function(e) {
-					ui.addNotification(null, E('p', {}, e.message || e));
-					ui.hideModal();
-				});
+				ui.showModal(_('Restart Sing-box?'), [
+					E('p', {}, _('Restarting will briefly interrupt active connections for a few seconds.')),
+					E('div', { class: 'right', style: 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;' }, [
+						E('button', { type: 'button', class: 'cbi-button cbi-button-neutral', click: ui.hideModal }, _('Cancel')),
+						E('button', { type: 'button', class: 'sb-touch-btn sb-touch-btn-primary', click: function() { executeServiceAction('restart'); } }, _('Restart Now'))
+					])
+				]);
 			}
 		}, [
-			E('span', { style: 'margin-right: 6px;' }, '🔄'),
+			E('span', { style: 'margin-inline-end: 6px;' }, '🔄'),
 			_('Restart')
 		]);
+
+		function resetClearBtn() {
+			clearCacheBtn.disabled = false;
+			clearCacheBtn.replaceChildren(
+				E('span', { style: 'margin-inline-end: 6px;' }, '🧹'),
+				document.createTextNode(_('Clear Cache'))
+			);
+		}
 
 		const clearCacheBtn = E('button', {
 			type: 'button',
@@ -71,8 +95,7 @@ return view.extend({
 				clearCacheBtn.disabled = true;
 				clearCacheBtn.textContent = '🧹 ' + _('Cleaning...');
 				sb.clearCache().then(function(res) {
-					clearCacheBtn.disabled = false;
-					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Cache');
+					resetClearBtn();
 					if (res && res.success) {
 						ui.addNotification(null, E('p', {}, '✓ ' + _('DNS, sockets & conntrack cache flushed cleanly.')), 'info');
 						refreshDashboard();
@@ -80,13 +103,12 @@ return view.extend({
 						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to clear cache.')));
 					}
 				}).catch(function(e) {
-					clearCacheBtn.disabled = false;
-					clearCacheBtn.innerHTML = '<span>🧹</span> ' + _('Clear Cache');
+					resetClearBtn();
 					ui.addNotification(null, E('p', {}, e.message || e));
 				});
 			}
 		}, [
-			E('span', { style: 'margin-right: 6px;' }, '🧹'),
+			E('span', { style: 'margin-inline-end: 6px;' }, '🧹'),
 			_('Clear Cache')
 		]);
 
@@ -113,12 +135,46 @@ return view.extend({
 			return (k >= 1024) ? ((k / 1024).toFixed(1) + ' MB') : (k + ' KB');
 		}
 
-		const statCoreState = E('span', { class: 'sb-stat-value', style: currentRunning ? 'color: #10b981;' : 'color: #ef4444;' }, currentRunning ? (_('Active') + (status.uptime ? (' · ' + formatUptime(status.uptime)) : '')) : _('Stopped'));
-		const statActiveNode = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, formatNodeLabel(status, features));
-		const statDlTotal = E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.down) || 0) : '-');
-		const statDlSpeed = E('span', { style: 'font-size: 12px; color: #94a3b8; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
-		const statUlTotal = E('span', { class: 'sb-stat-value', style: 'color: #38bdf8;' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.up) || 0) : '-');
-		const statUlSpeed = E('span', { style: 'font-size: 12px; color: #94a3b8; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
+		function makeSparkline(strokeColor) {
+			const ns = 'http://www.w3.org/2000/svg';
+			const svg = document.createElementNS(ns, 'svg');
+			svg.setAttribute('viewBox', '0 0 120 26');
+			svg.setAttribute('preserveAspectRatio', 'none');
+			svg.setAttribute('class', 'sb-sparkline');
+			svg.setAttribute('aria-hidden', 'true');
+			const line = document.createElementNS(ns, 'polyline');
+			line.setAttribute('fill', 'none');
+			line.setAttribute('stroke', strokeColor);
+			line.setAttribute('stroke-width', '2');
+			line.setAttribute('stroke-linecap', 'round');
+			line.setAttribute('stroke-linejoin', 'round');
+			line.setAttribute('points', '0,24 120,24');
+			svg.appendChild(line);
+			return { svg: svg, line: line, history: [] };
+		}
+
+		function pushSparkline(sp, val) {
+			sp.history.push(Math.max(0, Number(val) || 0));
+			if (sp.history.length > 24) sp.history.shift();
+			const maxVal = Math.max.apply(null, sp.history.concat([1024]));
+			const n = sp.history.length;
+			const pts = sp.history.map(function(v, idx) {
+				const x = (n <= 1) ? 120 : Math.round((idx / (n - 1)) * 120);
+				const y = 24 - Math.round((v / maxVal) * 20);
+				return x + ',' + y;
+			});
+			sp.line.setAttribute('points', pts.length === 1 ? ('0,' + pts[0].split(',')[1] + ' ' + pts[0]) : pts.join(' '));
+		}
+
+		const dlSpark = makeSparkline('var(--sb-accent-ok)');
+		const ulSpark = makeSparkline('var(--sb-accent-info)');
+
+		const statCoreState = E('span', { class: 'sb-stat-value', style: currentRunning ? 'color: var(--sb-accent-ok);' : 'color: var(--sb-accent-danger);' }, currentRunning ? (_('Active') + (status.uptime ? (' · ' + formatUptime(status.uptime)) : '')) : _('Stopped'));
+		const statActiveNode = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-link);' }, formatNodeLabel(status, curFeatures));
+		const statDlTotal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-ok);' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.down) || 0) : '-');
+		const statDlSpeed = E('span', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
+		const statUlTotal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-info);' }, currentRunning ? sb.formatBytes((status.traffic && status.traffic.up) || 0) : '-');
+		const statUlSpeed = E('span', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 2px; font-weight: 500;' }, currentRunning ? '0 B/s' : '');
 		const statConns = E('span', { class: 'sb-stat-value' }, currentRunning ? String(status.connections_count || 0) : '-');
 		const statMemory = E('span', { class: 'sb-stat-value' }, formatMem(status.memory));
 		const statNodesCount = E('span', { class: 'sb-stat-value' }, String(nodes.length));
@@ -136,12 +192,14 @@ return view.extend({
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('↓ Download')),
 				statDlTotal,
-				statDlSpeed
+				statDlSpeed,
+				dlSpark.svg
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('↑ Upload')),
 				statUlTotal,
-				statUlSpeed
+				statUlSpeed,
+				ulSpark.svg
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('Connections')),
@@ -161,23 +219,24 @@ return view.extend({
 		let prevUp = (status.traffic && status.traffic.up) || 0;
 		let prevTs = Date.now();
 
-		const curModeText = String(features.mode || status.mode || 'tproxy').toUpperCase();
-		const curV6On = (features.ipv6_proxy === true || status.ipv6_proxy === true);
-		const curRealIp = (features.disable_fakeip !== false && status.disable_fakeip !== false);
-		const modeBadgePill = E('span', { class: 'sb-badge-inline', style: 'color: #3b82f6;' }, '⚡ ' + curModeText);
+		const curModeText = String(status.mode || curFeatures.mode || 'tproxy').toUpperCase();
+		const curV6On = (curFeatures.ipv6_proxy === true || status.ipv6_proxy === true);
+		const curRealIp = (curFeatures.disable_fakeip !== false && status.disable_fakeip !== false);
+		const modeBadgePill = E('span', { class: 'sb-badge-inline', style: 'color: var(--sb-link);' }, '⚡ ' + curModeText);
 		const v6BadgePill = E('span', {
 			class: 'sb-badge-inline',
-			style: curV6On ? 'color: #10b981; border-color: rgba(16, 185, 129, 0.35);' : ''
-		}, curV6On ? '🌍 IPv6 Dual-Stack' : 'IPv4 Only');
+			style: curV6On ? 'color: var(--sb-accent-ok); border-color: rgba(16, 185, 129, 0.35);' : ''
+		}, curV6On ? ('🌍 ' + _('IPv6 Dual-Stack')) : _('IPv4 Only'));
 		const dnsModePill = E('span', {
 			class: 'sb-badge-inline',
-			style: curRealIp ? 'color: #10b981; border-color: rgba(16, 185, 129, 0.35);' : 'color: #f59e0b; border-color: rgba(245, 158, 11, 0.35);'
-		}, curRealIp ? '🎯 Real-IP' : '🧪 FakeIP');
+			style: curRealIp ? 'color: var(--sb-accent-ok); border-color: rgba(16, 185, 129, 0.35);' : 'color: var(--sb-accent-warn); border-color: rgba(245, 158, 11, 0.35);'
+		}, curRealIp ? ('🎯 ' + _('Real-IP')) : ('🧪 ' + _('FakeIP')));
 
 		function makeQuickChip(featKey, initialOn, icon, label) {
 			let isOn = !!initialOn;
 			const chip = E('button', {
 				type: 'button',
+				'aria-pressed': isOn ? 'true' : 'false',
 				class: 'sb-chip-toggle' + (isOn ? ' sb-active' : ''),
 				click: function() {
 					const nextVal = !isOn;
@@ -187,6 +246,7 @@ return view.extend({
 						if (res && res.success) {
 							isOn = nextVal;
 							chip.className = 'sb-chip-toggle' + (isOn ? ' sb-active' : '');
+							chip.setAttribute('aria-pressed', isOn ? 'true' : 'false');
 							ui.addNotification(null, E('p', {}, '✓ ' + label + ': ' + (isOn ? _('Enabled') : _('Disabled'))), 'info');
 							refreshDashboard();
 						} else {
@@ -204,6 +264,7 @@ return view.extend({
 			chip.syncState = function(nextOn) {
 				isOn = !!nextOn;
 				chip.className = 'sb-chip-toggle' + (isOn ? ' sb-active' : '');
+				chip.setAttribute('aria-pressed', isOn ? 'true' : 'false');
 			};
 			return chip;
 		}
@@ -269,7 +330,7 @@ return view.extend({
 				applyRunningVisual(running);
 				statCoreState.textContent = running ? (_('Active') + (st.uptime ? (' · ' + formatUptime(st.uptime)) : '')) : _('Stopped');
 				if (st.active_node) {
-					const disp = formatNodeLabel(st, features);
+					const disp = formatNodeLabel(st, curFeatures);
 					statActiveNode.textContent = disp;
 					const badge = document.getElementById('sb-active-node-badge');
 					if (badge) badge.textContent = disp;
@@ -277,10 +338,26 @@ return view.extend({
 				if (st.mode) {
 					modeBadgePill.textContent = '⚡ ' + String(st.mode).toUpperCase();
 				}
+				if (typeof st.ipv6_proxy === 'boolean') {
+					v6BadgePill.textContent = st.ipv6_proxy ? ('🌍 ' + _('IPv6 Dual-Stack')) : _('IPv4 Only');
+					v6BadgePill.style.color = st.ipv6_proxy ? 'var(--sb-accent-ok)' : '';
+					v6BadgePill.style.borderColor = st.ipv6_proxy ? 'rgba(16, 185, 129, 0.35)' : '';
+					chipIpv6.syncState(st.ipv6_proxy);
+				}
+				if (typeof st.disable_fakeip === 'boolean') {
+					dnsModePill.textContent = st.disable_fakeip ? ('🎯 ' + _('Real-IP')) : ('🧪 ' + _('FakeIP'));
+					dnsModePill.style.color = st.disable_fakeip ? 'var(--sb-accent-ok)' : 'var(--sb-accent-warn)';
+					dnsModePill.style.borderColor = st.disable_fakeip ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)';
+					chipRealIp.syncState(st.disable_fakeip);
+				}
+				const dlRate = running ? (dDown / dt) : 0;
+				const ulRate = running ? (dUp / dt) : 0;
 				statDlTotal.textContent = running ? sb.formatBytes(curDown) : '-';
-				statDlSpeed.textContent = running ? sb.formatSpeed(dDown / dt) : '';
+				statDlSpeed.textContent = running ? sb.formatSpeed(dlRate) : '';
 				statUlTotal.textContent = running ? sb.formatBytes(curUp) : '-';
-				statUlSpeed.textContent = running ? sb.formatSpeed(dUp / dt) : '';
+				statUlSpeed.textContent = running ? sb.formatSpeed(ulRate) : '';
+				pushSparkline(dlSpark, dlRate);
+				pushSparkline(ulSpark, ulRate);
 				statConns.textContent = running ? String(st.connections_count || 0) : '-';
 				statMemory.textContent = formatMem(st.memory);
 			}).catch(function() {});
@@ -300,7 +377,8 @@ return view.extend({
 		let prevProfileValue = '';
 		const switchStatusSpan = E('span', {
 			id: 'sb-switch-status',
-			style: 'font-size: 14px; font-weight: 600; color: #10b981; display: inline-flex; align-items: center; gap: 6px;'
+			'aria-live': 'polite',
+			style: 'font-size: 14px; font-weight: 600; color: var(--sb-accent-ok); display: inline-flex; align-items: center; gap: 6px;'
 		});
 
 		function doSwitch(selectedTag) {
@@ -337,6 +415,7 @@ return view.extend({
 					E('strong', {}, activeTag)
 				);
 				ui.addNotification(null, E('p', {}, '✓ ' + _('Active node changed to: ') + activeTag), 'info');
+				refreshDashboard();
 			}).catch(function(e) {
 				isSwitching = false;
 				nodeSelect.value = prevNodeValue;
@@ -348,6 +427,7 @@ return view.extend({
 
 		// Active Profile Selector (Right beside Active Outbound Node Selector)
 		const profileSelect = E('select', {
+			id: 'sb-profile-select',
 			class: 'cbi-input-select sb-large-input',
 			style: 'min-width: 210px; font-size: 14px; padding: 10px 14px; border-radius: 8px;',
 			change: function(ev) {
@@ -374,6 +454,7 @@ return view.extend({
 
 		// Active Outbound Node Selector (Instant Switch on Select)
 		const nodeSelect = E('select', {
+			id: 'sb-node-select',
 			class: 'cbi-input-select sb-large-input',
 			style: 'min-width: 240px; font-size: 14px; padding: 10px 14px; border-radius: 8px;',
 			change: function(ev) {
@@ -433,20 +514,21 @@ return view.extend({
 				const nd = fresh[1] || [];
 				const ft = fresh[2] || {};
 				const pr = fresh[3] || [];
+				curFeatures = Object.assign({}, ft);
 				const running = st.running === true;
 				applyRunningVisual(running);
 				statCoreState.textContent = running ? (_('Active') + (st.uptime ? (' · ' + formatUptime(st.uptime)) : '')) : _('Stopped');
 				const shownNode = formatNodeLabel(st, ft);
 				statActiveNode.textContent = shownNode;
 				activeNodeBadge.textContent = shownNode;
-				modeBadgePill.textContent = '⚡ ' + String(ft.mode || st.mode || 'tproxy').toUpperCase();
+				modeBadgePill.textContent = '⚡ ' + String(st.mode || ft.mode || 'tproxy').toUpperCase();
 				const v6Next = (ft.ipv6_proxy === true || st.ipv6_proxy === true);
-				v6BadgePill.textContent = v6Next ? '🌍 IPv6 Dual-Stack' : 'IPv4 Only';
-				v6BadgePill.style.color = v6Next ? '#10b981' : '';
+				v6BadgePill.textContent = v6Next ? ('🌍 ' + _('IPv6 Dual-Stack')) : _('IPv4 Only');
+				v6BadgePill.style.color = v6Next ? 'var(--sb-accent-ok)' : '';
 				v6BadgePill.style.borderColor = v6Next ? 'rgba(16, 185, 129, 0.35)' : '';
 				const realIpNext = (ft.disable_fakeip !== false && st.disable_fakeip !== false);
-				dnsModePill.textContent = realIpNext ? '🎯 Real-IP' : '🧪 FakeIP';
-				dnsModePill.style.color = realIpNext ? '#10b981' : '#f59e0b';
+				dnsModePill.textContent = realIpNext ? ('🎯 ' + _('Real-IP')) : ('🧪 ' + _('FakeIP'));
+				dnsModePill.style.color = realIpNext ? 'var(--sb-accent-ok)' : 'var(--sb-accent-warn)';
 				dnsModePill.style.borderColor = realIpNext ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)';
 				chipBypassIran.syncState(ft.bypass_iran !== false);
 				chipBlockAds.syncState(ft.block_ads !== false);
@@ -491,13 +573,13 @@ return view.extend({
 				E('div', { style: 'display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end;' }, [
 					E('div', { style: 'display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 210px;' }, [
 						E('div', { style: 'display: flex; justify-content: space-between; align-items: center;' }, [
-							E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, '📁 ' + _('Active Profile')),
+							E('label', { for: 'sb-profile-select', class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, '📁 ' + _('Active Profile')),
 							E('a', { href: L.url('admin/services/singbox/profiles'), class: 'sb-link', style: 'font-size: 12px; text-decoration: none;' }, '➕ ' + _('Manage'))
 						]),
 						profileSelect
 					]),
 					E('div', { style: 'display: flex; flex-direction: column; gap: 6px; flex: 1.2; min-width: 240px;' }, [
-						E('label', { class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, '🚀 ' + _('Outbound Node')),
+						E('label', { for: 'sb-node-select', class: 'sb-muted', style: 'font-size: 12px; font-weight: 600;' }, '🚀 ' + _('Outbound Node')),
 						nodeSelect
 					])
 				]),

@@ -1,5 +1,7 @@
 import * as fs from 'fs';
 
+let _tmp_seq = 0;
+
 export function file_exists(file_path) {
 	let fp = fs.open(file_path, 'r');
 	if (!fp) return false;
@@ -16,10 +18,20 @@ export function read_file(file_path) {
 };
 
 export function write_file(file_path, content) {
-	let fp = fs.open(file_path, 'w');
+	_tmp_seq = (_tmp_seq + 1) % 1000000;
+	let tmp_path = file_path + '.tmp.' + sprintf('%d_%d', time(), _tmp_seq);
+	let fp = fs.open(tmp_path, 'w');
 	if (!fp) return false;
-	fp.write(content);
-	fp.close();
+	let wrote = fp.write(content);
+	let closed = fp.close();
+	if (wrote === null || !closed) {
+		fs.unlink(tmp_path);
+		return false;
+	}
+	if (!fs.rename(tmp_path, file_path)) {
+		fs.unlink(tmp_path);
+		return false;
+	}
 	return true;
 };
 
@@ -61,16 +73,14 @@ export function ends_with(str, suffix) {
 
 export function url_decode(s) {
 	if (!s) return '';
-	let res = replace(s, '+', ' ');
-	res = replace(res, /%([0-9a-fA-F]{2})/g, (match, hex_str) => {
+	return replace(s, /%([0-9a-fA-F]{2})/g, (match, hex_str) => {
 		return chr(hexdec(hex_str));
 	});
-	return res;
 };
 
 export function b64_safe_decode(s) {
 	if (!s) return '';
-	let clean = trim(s);
+	let clean = replace(trim(s), /\s+/g, '');
 	clean = replace(clean, /-/g, '+');
 	clean = replace(clean, /_/g, '/');
 	let pad = length(clean) % 4;
@@ -88,10 +98,10 @@ export function parse_query(qs) {
 	if (!qs) return res;
 	let pairs = split(qs, '&');
 	for (let p in pairs) {
-		let kv = split(p, '=');
-		if (length(kv) >= 2) {
-			let k = url_decode(kv[0]);
-			let v = url_decode(kv[1]);
+		let eq = index(p, '=');
+		if (eq > 0) {
+			let k = url_decode(substr(p, 0, eq));
+			let v = url_decode(substr(p, eq + 1));
 			res[k] = v;
 		}
 	}

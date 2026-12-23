@@ -53,22 +53,25 @@ return view.extend({
 
 				sb.runSpeedTest(routeVal, streamsVal, targetVal).then(function(res) {
 					runSpeedBtn.disabled = false;
-					runSpeedBtn.innerHTML = '<span>🚀</span> ' + _('Start Speed Test');
+					runSpeedBtn.replaceChildren(
+						E('span', { style: 'margin-inline-end: 6px;' }, '🚀'),
+						document.createTextNode(_('Start Speed Test'))
+					);
 					if (!res || !res.success) {
-						speedResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #ef4444; color: #ef4444;' }, [
+						speedResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-inline-start: 4px solid var(--sb-accent-danger); color: var(--sb-accent-danger);' }, [
 							E('p', { style: 'margin: 0; font-weight: 600;' }, '❌ ' + ((res && res.error) ? res.error : _('Speed test failed or timed out.')))
 						]));
 						return;
 					}
-					const routeTag = (res.route_type === 'direct') ? '🇮🇷 Direct WAN' : '🚀 Proxy Tunnel';
+					const routeTag = (res.route_type === 'direct') ? ('🇮🇷 ' + _('Direct WAN')) : ('🚀 ' + _('Proxy Tunnel'));
 					speedResultBox.appendChild(E('div', { class: 'sb-stats-grid', style: 'margin-top: 8px;' }, [
-						E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #10b981;' }, [
+						E('div', { class: 'sb-stat-pill', style: 'border-inline-start: 4px solid var(--sb-accent-ok);' }, [
 							E('span', { class: 'sb-stat-label' }, _('↓ Download Speed')),
-							E('span', { class: 'sb-stat-value', style: 'color: #10b981; font-size: 20px; font-weight: 700;' }, res.dl_mbps + ' Mbps')
+							E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-ok); font-size: 20px; font-weight: 700;' }, res.dl_mbps + ' Mbps')
 						]),
-						E('div', { class: 'sb-stat-pill', style: 'border-left: 4px solid #38bdf8;' }, [
+						E('div', { class: 'sb-stat-pill', style: 'border-inline-start: 4px solid var(--sb-accent-info);' }, [
 							E('span', { class: 'sb-stat-label' }, _('↑ Upload Speed')),
-							E('span', { class: 'sb-stat-value', style: 'color: #38bdf8; font-size: 20px; font-weight: 700;' }, res.ul_mbps + ' Mbps')
+							E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-info); font-size: 20px; font-weight: 700;' }, res.ul_mbps + ' Mbps')
 						]),
 						E('div', { class: 'sb-stat-pill' }, [
 							E('span', { class: 'sb-stat-label' }, _('Transferred (DL / UL)')),
@@ -81,8 +84,15 @@ return view.extend({
 					]));
 				}).catch(function(err) {
 					runSpeedBtn.disabled = false;
-					runSpeedBtn.innerHTML = '<span>🚀</span> ' + _('Start Speed Test');
-					ui.addNotification(null, E('p', {}, err.message || err));
+					runSpeedBtn.replaceChildren(
+						E('span', { style: 'margin-inline-end: 6px;' }, '🚀'),
+						document.createTextNode(_('Start Speed Test'))
+					);
+					const msg = (err && err.message) ? err.message : String(err);
+					speedResultBox.appendChild(E('div', { class: 'sb-stat-pill', style: 'border-inline-start: 4px solid var(--sb-accent-danger); color: var(--sb-accent-danger);' }, [
+						E('p', { style: 'margin: 0; font-weight: 600;' }, '❌ ' + msg)
+					]));
+					ui.addNotification(null, E('p', {}, msg));
 				});
 			}
 		}, [
@@ -92,7 +102,7 @@ return view.extend({
 
 		const speedCard = E('div', { class: 'cbi-section sb-hero-card' }, [
 			E('h3', { style: 'margin: 0 0 6px 0;' }, '🚀 ' + _('Router Live Speed Test (Download & Upload)')),
-			E('p', { class: 'cbi-section-descr', style: 'margin: 0 0 12px 0;' }, _('Measure live tunnel throughput directly from router with zero SSH overhead (~10s burst).')),
+			E('p', { class: 'cbi-section-descr', style: 'margin: 0 0 12px 0;' }, _('Measure live tunnel throughput directly from router with zero SSH overhead (~10s burst). Note: consumes up to ~100 MB on metered connections.')),
 			E('div', { class: 'sb-input-row', style: 'gap: 10px; flex-wrap: wrap;' }, [
 				speedRouteSelect,
 				speedStreamsSelect,

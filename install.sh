@@ -12,13 +12,16 @@ CORE_EXTRACT="/tmp/sb_core_extract"
 TMP_DIR=""
 WRAP_DIR=""
 CLEAN_INSTALL=0
+LOCAL_TAR_OPT=""
 
 for arg in "$@"; do
 	case "$arg" in
 		--clean) CLEAN_INSTALL=1 ;;
+		--local) LOCAL_TAR_OPT="auto" ;;
 		--help|-h)
-			echo "Usage: sh $0 [--clean]"
+			echo "Usage: sh $0 [--clean] [--local]"
 			echo "  --clean   Remove previous Sing-box configs/profiles/state before reinstalling"
+			echo "  --local   Allow using an unverified local /tmp/luci-app-singbox.tar.gz archive"
 			exit 0
 			;;
 		*)
@@ -30,7 +33,7 @@ done
 
 cleanup_on_exit() {
 	rm -rf "$CORE_TAR" "$CORE_EXTRACT" "$TMP_DIR" "$WRAP_DIR" \
-		/tmp/singbox_install_* /tmp/sb_v4bin_* /tmp/sb_pkg* \
+		/tmp/singbox_install_* /tmp/sb_v4bin_* /tmp/sb_pkg* /tmp/sb_rel_meta_*.json \
 		/tmp/luci-app-singbox_* /tmp/luci-app-singbox*.apk \
 		/tmp/luci-app-singbox.tar.gz.part /tmp/singbox.uci.bak 2>/dev/null || true
 }
@@ -41,7 +44,7 @@ echo "   LuCI-app-Singbox v${APP_VER} Universal Installer"
 echo "   High-Throughput TPROXY/TUN + Kernel Tuning + Sing-box ${SB_VER}"
 echo "=========================================================="
 
-# 0. Pre-flight system telemetry, compatibility & idempotent cleanup
+# 0. Non-destructive pre-flight compatibility & storage checks
 if ! command -v fw4 >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
 	echo "[ERROR] fw4/nftables not found. OpenWrt 25.12+ (firewall4) is required." >&2
 	exit 1
@@ -51,64 +54,10 @@ if ! command -v apk >/dev/null 2>&1; then
 	exit 1
 fi
 
-preflight_cleanup() {
-	echo "==> Running pre-flight cleanup for idempotent install..."
-	if [ -x /etc/init.d/singbox ]; then
-		/etc/init.d/singbox stop >/dev/null 2>&1 || true
-	fi
-	killall sing-box >/dev/null 2>&1 || true
-
-	rm -rf "$CORE_TAR" "$CORE_EXTRACT" /tmp/singbox_install_* /tmp/sb_v4bin_* /tmp/sb_pkg* \
-		/tmp/luci-app-singbox_* /tmp/luci-app-singbox*.apk /tmp/luci-app-singbox.tar.gz.part \
-		/tmp/luci-indexcache* /tmp/luci-modulecache /tmp/singbox.uci.bak 2>/dev/null || true
-
-	if [ -f /tmp/luci-app-singbox.tar.gz ]; then
-		if [ "$CLEAN_INSTALL" -eq 1 ] || [ ! -s /tmp/luci-app-singbox.tar.gz ] || ! tar -tzf /tmp/luci-app-singbox.tar.gz >/dev/null 2>&1; then
-			rm -f /tmp/luci-app-singbox.tar.gz 2>/dev/null || true
-		fi
-	fi
-
-	rm -f /www/luci-static/resources/view/singbox/routing.js \
-		/www/luci-static/resources/view/singbox/dns.js \
-		/www/luci-static/resources/view/singbox/settings.js \
-		/www/luci-static/resources/singbox/subsform.js \
-		/usr/share/rpcd/acl.d/luci.sbclient.json \
-		/usr/share/ucode/singbox/hysteria.uc \
-		/usr/share/ucode/singbox/xray.uc \
-		/usr/share/ucode/singbox/awg.uc 2>/dev/null || true
-
-	if apk info -e luci-app-singbox >/dev/null 2>&1; then
-		if [ "$CLEAN_INSTALL" -eq 1 ]; then
-			apk del luci-app-singbox >/dev/null 2>&1 || true
-		else
-			apk fix luci-app-singbox >/dev/null 2>&1 || true
-		fi
-	fi
-
-	if [ -e /usr/bin/sing-box ] || [ -e /usr/bin/sing-box.new ]; then
-		rm -f /usr/bin/sing-box.new 2>/dev/null || true
-		if [ -e /usr/bin/sing-box ]; then
-			if [ ! -s /usr/bin/sing-box ] || [ ! -x /usr/bin/sing-box ] || ! /usr/bin/sing-box version >/dev/null 2>&1; then
-				echo "[WARN] Removing incomplete or corrupt /usr/bin/sing-box binary..."
-				rm -f /usr/bin/sing-box
-			fi
-		fi
-	fi
-
-	if [ -e /etc/config/singbox ]; then
-		if [ "$CLEAN_INSTALL" -eq 1 ]; then
-			echo "==> --clean: removing previous /etc/config/singbox and /etc/singbox state..."
-			rm -rf /etc/config/singbox /etc/singbox /tmp/singbox /tmp/singbox_cache.db 2>/dev/null || true
-		elif [ ! -s /etc/config/singbox ] || ! uci -q show singbox >/dev/null 2>&1; then
-			echo "[WARN] Corrupt or empty /etc/config/singbox detected; removing for clean recreation..."
-			rm -f /etc/config/singbox
-		fi
-	elif [ "$CLEAN_INSTALL" -eq 1 ]; then
-		rm -rf /etc/singbox /tmp/singbox /tmp/singbox_cache.db 2>/dev/null || true
-	fi
+semver_to_num() {
+	echo "$1" | sed 's/^v//; s/-.*$//' | awk -F. '{if ($1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) printf "%d%02d%02d", $1, $2, ($3 ~ /^[0-9]+$/ ? $3 : 0)}'
 }
 
-preflight_cleanup
 RAW_ARCH="$(uname -m)"
 FREE_KB="$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')"
 [ -z "$FREE_KB" ] && FREE_KB="$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}')"
@@ -218,17 +167,23 @@ case "$RAW_ARCH" in
 	*) SB_ARCH="" ;;
 esac
 
-# 3. Resolve latest Sing-box version and check existing installation
-LATEST_SB_VER="$( (curl -fsSL --max-time 15 -H 'User-Agent: singbox-installer' "https://api.github.com/repos/SagerNet/sing-box/releases/latest" || curl -fsSL -4 --max-time 15 -H 'User-Agent: singbox-installer' "https://api.github.com/repos/SagerNet/sing-box/releases/latest") 2>/dev/null | jsonfilter -e '@.tag_name' 2>/dev/null | sed 's/^v//' )"
+# 3. Resolve latest Sing-box version (single GitHub API call) and check existing installation
+REL_META="/tmp/sb_rel_meta_$$.json"
+(curl -fsSL --max-time 20 -H 'User-Agent: singbox-installer' -o "$REL_META" "https://api.github.com/repos/SagerNet/sing-box/releases/latest" || \
+ curl -fsSL -4 --max-time 20 -H 'User-Agent: singbox-installer' -o "$REL_META" "https://api.github.com/repos/SagerNet/sing-box/releases/latest") 2>/dev/null || rm -f "$REL_META"
+LATEST_SB_VER=""
+if [ -s "$REL_META" ]; then
+	LATEST_SB_VER="$(jsonfilter -i "$REL_META" -e '@.tag_name' 2>/dev/null | sed 's/^v//')"
+fi
 [ -n "$LATEST_SB_VER" ] && SB_VER="$LATEST_SB_VER"
-SB_NUM="$(echo "$SB_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
+SB_NUM="$(semver_to_num "$SB_VER")"
 
 NEED_CORE=0
 if [ ! -s /usr/bin/sing-box ] || [ ! -x /usr/bin/sing-box ]; then
 	NEED_CORE=1
 else
 	CUR_VER="$(/usr/bin/sing-box version 2>/dev/null | awk 'NR==1{print $3}')"
-	CUR_NUM="$(echo "$CUR_VER" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
+	CUR_NUM="$(semver_to_num "$CUR_VER")"
 	if [ -z "$CUR_VER" ] || [ -z "$CUR_NUM" ] || [ "$CUR_NUM" -lt "${SB_NUM:-11408}" ]; then
 		echo "==> Existing Sing-box (${CUR_VER:-corrupt/unknown}) needs update to v${SB_VER}..."
 		NEED_CORE=1
@@ -237,18 +192,27 @@ else
 	fi
 fi
 
+# 3b. Stage & verify new Sing-box binary BEFORE stopping running service
+STAGED_CORE_BIN=""
 if [ "$NEED_CORE" -eq 1 ]; then
 	if [ -z "$SB_ARCH" ]; then
-		echo "[WARN] Unsupported CPU arch '$RAW_ARCH' for automatic core download. Try feed install."
-		apk add sing-box 2>/dev/null || true
+		echo "[WARN] Unsupported CPU arch '$RAW_ARCH' for automatic core download. Will try feed install."
 	else
 		echo "==> Downloading Sing-box v${SB_VER} (${SB_ARCH})..."
 		CORE_TAR="/tmp/sing-box-core.tar.gz"
 		ASSET_NAME="sing-box-${SB_VER}-${SB_ARCH}.tar.gz"
 		CORE_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/${ASSET_NAME}"
-		REL_API="https://api.github.com/repos/SagerNet/sing-box/releases/tags/v${SB_VER}"
 		rm -f "$CORE_TAR"
-		EXPECTED_SHA256="$( (curl -fsSL --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API" || curl -fsSL -4 --max-time 20 -H 'User-Agent: singbox-installer' "$REL_API") 2>/dev/null | jsonfilter -e "@.assets[@.name=\"${ASSET_NAME}\"].digest" 2>/dev/null | sed 's/^sha256://' | tr 'A-F' 'a-f' )"
+		EXPECTED_SHA256=""
+		if [ -s "$REL_META" ]; then
+			EXPECTED_SHA256="$(jsonfilter -i "$REL_META" -e "@.assets[@.name=\"${ASSET_NAME}\"].digest" 2>/dev/null | sed 's/^sha256://' | tr 'A-F' 'a-f')"
+		fi
+		if [ -z "$EXPECTED_SHA256" ]; then
+			# Fallback: check release checksums/sha256 asset if present
+			CS_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/checksums.txt"
+			CS_TXT="$( (curl -fsSL --max-time 15 "$CS_URL" || curl -fsSL -4 --max-time 15 "$CS_URL") 2>/dev/null || true )"
+			[ -n "$CS_TXT" ] && EXPECTED_SHA256="$(printf '%s\n' "$CS_TXT" | awk -v fn="$ASSET_NAME" '$2==fn || $2=="*"fn {print tolower($1); exit}')"
+		fi
 		if [ -z "$EXPECTED_SHA256" ] && [ "$SB_VER" = "1.14.8" ]; then
 			case "$SB_ARCH" in
 				linux-amd64-musl) EXPECTED_SHA256="b7d7d02a8a91e0173988acf345454e982feedb9d97a17e92eca787f17207dbee" ;;
@@ -262,61 +226,143 @@ if [ "$NEED_CORE" -eq 1 ]; then
 		if [ -s "$CORE_TAR" ]; then
 			ACTUAL_SHA256="$(sha256sum "$CORE_TAR" 2>/dev/null | awk '{print tolower($1)}')"
 			if [ -z "$EXPECTED_SHA256" ] || [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-				echo "[ERROR] Sing-box SHA256 verification failed (expected=${EXPECTED_SHA256:-none}, actual=${ACTUAL_SHA256:-none}). Aborting core replacement." >&2
-				rm -f "$CORE_TAR"
+				echo "[ERROR] Sing-box SHA256 verification failed (expected=${EXPECTED_SHA256:-none}, actual=${ACTUAL_SHA256:-none}). Aborting without touching existing installation." >&2
 				exit 1
 			fi
 			rm -rf "$CORE_EXTRACT" && mkdir -p "$CORE_EXTRACT"
 			tar -xzf "$CORE_TAR" -C "$CORE_EXTRACT"
 			BIN_PATH="$(find "$CORE_EXTRACT" -name sing-box -type f | head -n 1)"
 			if [ -n "$BIN_PATH" ] && chmod +x "$BIN_PATH" && "$BIN_PATH" version >/dev/null 2>&1; then
-				cp "$BIN_PATH" /usr/bin/sing-box.new
-				chmod 755 /usr/bin/sing-box.new
-				mv -f /usr/bin/sing-box.new /usr/bin/sing-box
-				echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box (SHA256 verified, atomic swap)"
+				STAGED_CORE_BIN="$BIN_PATH"
+				echo "==> Verified Sing-box v${SB_VER} binary (SHA256 OK)"
 			else
-				echo "[ERROR] Extracted sing-box binary is invalid or incompatible with this CPU." >&2
+				echo "[ERROR] Extracted sing-box binary is invalid or incompatible with this CPU. Aborting without touching existing installation." >&2
 				exit 1
 			fi
-			rm -rf "$CORE_TAR" "$CORE_EXTRACT"
 		else
-			echo "[WARN] GitHub download failed; falling back to OpenWrt feed sing-box..."
-			apk add sing-box 2>/dev/null || true
+			echo "[WARN] GitHub download failed; will try OpenWrt feed sing-box..."
 		fi
 	fi
 fi
+rm -f "$REL_META"
 
-# 4. Install luci-app-singbox from local archive first, or fetch from GitHub
+# 4. Stage & verify luci-app-singbox archive BEFORE stopping running service
 TMP_DIR="/tmp/singbox_install_$$"
 mkdir -p "$TMP_DIR"
 
 LOCAL_TAR=""
-for cand in "${SCRIPT_DIR}/luci-app-singbox.tar.gz" "/tmp/luci-app-singbox.tar.gz" "./luci-app-singbox.tar.gz"; do
-	if [ -f "$cand" ]; then
-		LOCAL_TAR="$cand"
-		break
-	fi
-done
+if [ -f "${SCRIPT_DIR}/luci-app-singbox.tar.gz" ]; then
+	LOCAL_TAR="${SCRIPT_DIR}/luci-app-singbox.tar.gz"
+elif [ "$LOCAL_TAR_OPT" = "auto" ]; then
+	for cand in "/tmp/luci-app-singbox.tar.gz" "./luci-app-singbox.tar.gz"; do
+		if [ -f "$cand" ]; then
+			LOCAL_TAR="$cand"
+			break
+		fi
+	done
+fi
 
 if [ -n "$LOCAL_TAR" ]; then
 	echo "==> Installing from local archive: $LOCAL_TAR"
 	cp "$LOCAL_TAR" "$TMP_DIR/luci-app-singbox.tar.gz"
+	LOCAL_CS="$(dirname "$LOCAL_TAR")/SHA256SUMS"
+	if [ -f "$LOCAL_CS" ]; then
+		(cd "$TMP_DIR" && grep ' luci-app-singbox\.tar\.gz$' "$LOCAL_CS" | sha256sum -c -) || {
+			echo "[ERROR] Local archive SHA256 check failed!" >&2
+			exit 1
+		}
+		echo "==> Local archive SHA256 verified."
+	else
+		echo "[WARN] No SHA256SUMS beside local archive; proceeding with explicit local source."
+	fi
 else
-	CACHE_BUST="$(date +%s 2>/dev/null || echo 1)"
-	REL_TAR_URL="https://github.com/drostamani/Luci-app-Singbox/releases/download/v${APP_VER}/luci-app-singbox.tar.gz"
-	RAW_TAR_URL="https://raw.githubusercontent.com/drostamani/Luci-app-Singbox/main/luci-app-singbox.tar.gz?t=${CACHE_BUST}"
-	echo "==> Fetching luci-app-singbox package from GitHub..."
-	(curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$REL_TAR_URL" || \
-	 curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$REL_TAR_URL" || \
-	 wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$REL_TAR_URL" || \
-	 curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$RAW_TAR_URL" || \
-	 curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "$RAW_TAR_URL" || \
-	 wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "$RAW_TAR_URL")
+	REL_BASE="https://github.com/drostamani/Luci-app-Singbox/releases/download/v${APP_VER}"
+	echo "==> Fetching luci-app-singbox v${APP_VER} and SHA256SUMS from GitHub Release..."
+	(curl -fsSL --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "${REL_BASE}/luci-app-singbox.tar.gz" || \
+	 curl -fsSL -4 --max-time 60 -o "$TMP_DIR/luci-app-singbox.tar.gz" "${REL_BASE}/luci-app-singbox.tar.gz" || \
+	 wget -O "$TMP_DIR/luci-app-singbox.tar.gz" "${REL_BASE}/luci-app-singbox.tar.gz")
+	(curl -fsSL --max-time 30 -o "$TMP_DIR/SHA256SUMS" "${REL_BASE}/SHA256SUMS" || \
+	 curl -fsSL -4 --max-time 30 -o "$TMP_DIR/SHA256SUMS" "${REL_BASE}/SHA256SUMS" || \
+	 wget -O "$TMP_DIR/SHA256SUMS" "${REL_BASE}/SHA256SUMS")
+	if [ ! -s "$TMP_DIR/SHA256SUMS" ]; then
+		echo "[ERROR] Could not fetch SHA256SUMS for release v${APP_VER}; refusing unverified archive execution." >&2
+		exit 1
+	fi
+	EXPECTED_TAR_SHA="$(awk '$2=="luci-app-singbox.tar.gz" || $2=="*luci-app-singbox.tar.gz" {print tolower($1); exit}' "$TMP_DIR/SHA256SUMS")"
+	ACTUAL_TAR_SHA="$(sha256sum "$TMP_DIR/luci-app-singbox.tar.gz" 2>/dev/null | awk '{print tolower($1)}')"
+	if [ -z "$EXPECTED_TAR_SHA" ] || [ -z "$ACTUAL_TAR_SHA" ] || [ "$ACTUAL_TAR_SHA" != "$EXPECTED_TAR_SHA" ]; then
+		echo "[ERROR] luci-app-singbox.tar.gz SHA256 verification failed (expected=${EXPECTED_TAR_SHA:-none}, actual=${ACTUAL_TAR_SHA:-none}). Aborting." >&2
+		exit 1
+	fi
+	echo "==> Verified luci-app-singbox.tar.gz SHA256."
 fi
 
 cd "$TMP_DIR"
+tar -tzf luci-app-singbox.tar.gz >/dev/null 2>&1 || {
+	echo "[ERROR] Downloaded archive is not a valid gzip tarball. Aborting." >&2
+	exit 1
+}
 tar -xzf luci-app-singbox.tar.gz
-cd luci-app-singbox_1.1.0_all
+APP_DIR="$(find "$TMP_DIR" -maxdepth 1 -type d -name 'luci-app-singbox_*_all' | head -n 1)"
+if [ -z "$APP_DIR" ] || [ ! -f "$APP_DIR/install.sh" ]; then
+	echo "[ERROR] Extracted archive missing luci-app-singbox_*_all/install.sh. Aborting." >&2
+	exit 1
+fi
+
+# 5. All downloads & verifications passed — NOW perform cleanup & atomic install
+echo "==> Stopping existing service and cleaning stale files..."
+if [ -x /etc/init.d/singbox ]; then
+	/etc/init.d/singbox stop >/dev/null 2>&1 || true
+fi
+killall sing-box >/dev/null 2>&1 || true
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache /tmp/singbox.uci.bak 2>/dev/null || true
+rm -f /www/luci-static/resources/view/singbox/routing.js \
+	/www/luci-static/resources/view/singbox/dns.js \
+	/www/luci-static/resources/view/singbox/settings.js \
+	/www/luci-static/resources/singbox/subsform.js \
+	/usr/share/rpcd/acl.d/luci.sbclient.json \
+	/usr/share/ucode/singbox/hysteria.uc \
+	/usr/share/ucode/singbox/xray.uc \
+	/usr/share/ucode/singbox/awg.uc \
+	/usr/bin/sing-box.new 2>/dev/null || true
+
+if apk info -e luci-app-singbox >/dev/null 2>&1; then
+	if [ "$CLEAN_INSTALL" -eq 1 ]; then
+		apk del luci-app-singbox >/dev/null 2>&1 || true
+	else
+		apk fix luci-app-singbox >/dev/null 2>&1 || true
+	fi
+fi
+
+if [ "$CLEAN_INSTALL" -eq 1 ]; then
+	echo "==> --clean: removing previous /etc/config/singbox and /etc/singbox state..."
+	rm -rf /etc/config/singbox /etc/singbox /tmp/singbox /tmp/singbox_cache.db 2>/dev/null || true
+elif [ -e /etc/config/singbox ] && { [ ! -s /etc/config/singbox ] || ! uci -q show singbox >/dev/null 2>&1; }; then
+	echo "[WARN] Corrupt or empty /etc/config/singbox detected; removing for clean recreation..."
+	rm -f /etc/config/singbox
+fi
+
+if [ -n "$STAGED_CORE_BIN" ]; then
+	cp "$STAGED_CORE_BIN" /usr/bin/sing-box.new
+	chmod 755 /usr/bin/sing-box.new
+	mv -f /usr/bin/sing-box.new /usr/bin/sing-box
+	echo "==> Installed Sing-box v${SB_VER} to /usr/bin/sing-box (atomic swap)"
+	rm -rf "$CORE_TAR" "$CORE_EXTRACT"
+elif [ "$NEED_CORE" -eq 1 ]; then
+	apk add sing-box 2>/dev/null || true
+	if command -v sing-box >/dev/null 2>&1; then
+		FEED_VER="$(sing-box version 2>/dev/null | awk 'NR==1{print $3}')"
+		FEED_NUM="$(semver_to_num "$FEED_VER")"
+		if [ -z "$FEED_NUM" ] || [ "$FEED_NUM" -lt 11400 ]; then
+			echo "[ERROR] Feed sing-box version (${FEED_VER:-unknown}) is older than 1.14.0 required by luci-app-singbox." >&2
+			exit 1
+		fi
+		echo "==> Installed feed Sing-box v${FEED_VER}"
+	fi
+fi
+
+cd "$APP_DIR"
 sh install.sh
 
 cd /

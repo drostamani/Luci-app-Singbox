@@ -17,9 +17,12 @@ export function normalize_hy2_server_ports(raw_ports, fallback_port) {
 			tok = replace(tok, /\s*[-:]\s*/g, ':');
 			if (match(tok, /^[0-9]+$/)) {
 				let pnum = int(tok);
-				if (pnum > 0) push(res, pnum + ':' + pnum);
+				if (pnum >= 1 && pnum <= 65535) push(res, pnum + ':' + pnum);
 			} else if (match(tok, /^[0-9]+:[0-9]+$/)) {
-				push(res, tok);
+				let rp = split(tok, ':');
+				let p1 = int(rp[0]);
+				let p2 = int(rp[1]);
+				if (p1 >= 1 && p2 >= p1 && p2 <= 65535) push(res, p1 + ':' + p2);
 			}
 		}
 	}
@@ -128,7 +131,7 @@ export function parse_vless_link(link) {
 	}
 	let at_pos = index(rest, '@');
 	if (at_pos < 0) return null;
-	let uuid = substr(rest, 0, at_pos);
+	let uuid = util.url_decode(substr(rest, 0, at_pos));
 	rest = substr(rest, at_pos + 1);
 
 	let q_pos = index(rest, '?');
@@ -153,10 +156,11 @@ export function parse_vless_link(link) {
 
 	let security = params['security'] || 'none';
 	if (security === 'tls' || security === 'reality') {
+		let insec = lc(params['allowInsecure'] || params['insecure'] || '');
 		outbound.tls = {
 			enabled: true,
 			server_name: params['sni'] || server,
-			insecure: params['allowInsecure'] === '1'
+			insecure: (insec === '1' || insec === 'true')
 		};
 		if (security === 'reality') {
 			outbound.tls.reality = {
@@ -257,7 +261,7 @@ export function parse_trojan_link(link) {
 	}
 	let at_pos = index(rest, '@');
 	if (at_pos < 0) return null;
-	let password = substr(rest, 0, at_pos);
+	let password = util.url_decode(substr(rest, 0, at_pos));
 	rest = substr(rest, at_pos + 1);
 
 	let q_pos = index(rest, '?');
@@ -316,7 +320,7 @@ export function parse_hysteria2_link(link) {
 	}
 	let at_pos = index(rest, '@');
 	if (at_pos < 0) return null;
-	let password = substr(rest, 0, at_pos);
+	let password = util.url_decode(substr(rest, 0, at_pos));
 	rest = substr(rest, at_pos + 1);
 
 	let q_pos = index(rest, '?');
@@ -331,6 +335,7 @@ export function parse_hysteria2_link(link) {
 	let server = hp.host;
 	let port = hp.port;
 
+	let hy_insec = lc(params['insecure'] || params['allowInsecure'] || '');
 	let outbound = {
 		type: 'hysteria2',
 		tag: tag,
@@ -340,7 +345,7 @@ export function parse_hysteria2_link(link) {
 		tls: {
 			enabled: true,
 			server_name: params['sni'] || server,
-			insecure: params['insecure'] === '1'
+			insecure: (hy_insec === '1' || hy_insec === 'true')
 		}
 	};
 
@@ -349,7 +354,7 @@ export function parse_hysteria2_link(link) {
 		if (length(sp) > 0) outbound.server_ports = sp;
 	}
 
-	if (params['obfs']) {
+	if (params['obfs'] && lc(params['obfs']) !== 'none') {
 		outbound.obfs = {
 			type: params['obfs'],
 			password: params['obfs-password'] || ''
@@ -375,8 +380,8 @@ export function parse_tuic_link(link) {
 	rest = substr(rest, at_pos + 1);
 
 	let cred_parts = split(cred, ':');
-	let uuid = cred_parts[0];
-	let password = length(cred_parts) > 1 ? cred_parts[1] : '';
+	let uuid = util.url_decode(cred_parts[0]);
+	let password = length(cred_parts) > 1 ? util.url_decode(cred_parts[1]) : '';
 
 	let q_pos = index(rest, '?');
 	let hostport = rest;
@@ -590,7 +595,7 @@ function parse_yaml_scalar(raw_val) {
 	if (low === 'true') return true;
 	if (low === 'false') return false;
 	if (low === 'null' || low === '~') return '';
-	if (match(t, /^-?[0-9]+$/)) return int(t);
+	if (match(t, /^-?[0-9]+$/) && !match(t, /^0[0-9]+$/)) return int(t);
 	return t;
 }
 
@@ -717,7 +722,7 @@ function clash_proxy_to_outbound(p) {
 			password: '' + (p.password || ''),
 			tls: build_tls(true)
 		};
-		if (p.obfs && length('' + p.obfs) > 0) {
+		if (p.obfs && length('' + p.obfs) > 0 && lc('' + p.obfs) !== 'none') {
 			ob.obfs = {
 				type: '' + p.obfs,
 				password: '' + (p['obfs-password'] || '')
@@ -821,7 +826,7 @@ export function parse_clash_yaml(text) {
 						cur[k] = parse_yaml_scalar(v_str);
 					} else {
 						sub_key = k;
-						sub_indent = ind + 2;
+						sub_indent = ind;
 					}
 				}
 			}
@@ -1007,16 +1012,19 @@ export function adapt_full_profile(profile, opts) {
 			} else if (ib.tag === 'dns-in') {
 				has_dns_in = true;
 				ib.listen = '::';
+				ib.listen_port = 6450;
 				push(adapted_inbounds, ib);
 			} else if (ib.type === 'tproxy' || ib.tag === 'tproxy-in') {
 				if (is_tun_mode) continue;
 				has_tproxy = true;
 				ib.listen = '::';
+				if (options.tproxy_port && int(options.tproxy_port) > 0) ib.listen_port = int(options.tproxy_port);
 				if (!ib.udp_timeout) ib.udp_timeout = '3m';
 				push(adapted_inbounds, ib);
 			} else if (ib.type === 'mixed' || ib.tag === 'mixed-in') {
 				has_mixed = true;
 				ib.listen = '::';
+				if (options.mixed_port && int(options.mixed_port) > 0) ib.listen_port = int(options.mixed_port);
 				push(adapted_inbounds, ib);
 			} else {
 				push(adapted_inbounds, ib);
@@ -1085,6 +1093,9 @@ export function adapt_full_profile(profile, opts) {
 			push(kept_outbounds, ob);
 		}
 		p.outbounds = kept_outbounds;
+	}
+	if (p.route && p.route.final && (block_tags[p.route.final] || dns_out_tags[p.route.final])) {
+		delete p.route.final;
 	}
 
 	let block_ads = (options.block_ads !== false && options.block_ads !== 0 && options.block_ads !== '0');
@@ -1339,11 +1350,11 @@ export function adapt_full_profile(profile, opts) {
 					if (dr.action === 'predefined' && type(dr.query_type) === 'array' && index(dr.query_type, 'AAAA') >= 0 && !dr.domain && !dr.domain_suffix && !dr.domain_keyword && !dr.domain_regex && !dr.rule_set && !dr.clash_mode) {
 						continue;
 					}
-					if (dr.action === 'route' && dr.server === 'fakeip' && type(dr.query_type) === 'array' && index(dr.query_type, 'A') >= 0 && index(dr.query_type, 'AAAA') < 0) {
+					if ((!dr.action || dr.action === 'route') && dr.server === 'fakeip' && type(dr.query_type) === 'array' && index(dr.query_type, 'A') >= 0 && index(dr.query_type, 'AAAA') < 0) {
 						push(dr.query_type, 'AAAA');
 					}
 					// Keep domestic direct DNS IPv4-only when ISP WAN lacks global IPv6 route
-					if (options.has_ipv6 === false && dr.action === 'route' && dr.server === 'direct-dns' && (dr.rule_set || dr.domain_suffix || dr.domain || dr.domain_keyword || dr.domain_regex || dr.clash_mode)) {
+					if (options.has_ipv6 === false && (!dr.action || dr.action === 'route') && dr.server === 'direct-dns' && (dr.rule_set || dr.domain_suffix || dr.domain || dr.domain_keyword || dr.domain_regex || dr.clash_mode)) {
 						let pre_v4 = { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' };
 						if (dr.clash_mode) pre_v4.clash_mode = dr.clash_mode;
 						if (dr.rule_set) pre_v4.rule_set = dr.rule_set;
@@ -1383,12 +1394,12 @@ export function adapt_full_profile(profile, opts) {
 		let has_ntp_dns = false;
 		for (let s in p.dns.servers) {
 			if (s.tag === 'ntp-dns') has_ntp_dns = true;
-			if (s.tag === 'direct-dns') {
-				if (s.type === 'local') {
-					s.type = 'udp';
-					s.server = wan_dns;
-					s.server_port = 53;
-				}
+			if (s.type === 'local') {
+				s.type = 'udp';
+				s.server = wan_dns;
+				s.server_port = 53;
+				delete s.detour;
+			} else if (s.tag === 'direct-dns') {
 				delete s.detour;
 			}
 		}
@@ -1427,10 +1438,19 @@ export function adapt_full_profile(profile, opts) {
 						if (ob.down_mbps !== null && ob.down_mbps <= 0) delete ob.down_mbps;
 						if (ob.type === 'hysteria2') {
 							let sp = normalize_hy2_server_ports(ob.server_ports, ob.server_port);
-							if (length(sp) > 0) {
+							let is_multi = false;
+							if (length(sp) > 1) is_multi = true;
+							else if (length(sp) === 1) {
+								let mp = split(sp[0], ':');
+								if (length(mp) === 2 && mp[0] !== mp[1]) is_multi = true;
+							}
+							if (is_multi) {
 								ob.server_ports = sp;
 								delete ob.server_port;
 								if (!ob.hop_interval) ob.hop_interval = '45s';
+							} else {
+								delete ob.server_ports;
+								delete ob.hop_interval;
 							}
 						}
 					}
@@ -1506,8 +1526,24 @@ export function adapt_full_profile(profile, opts) {
 
 	// 6. If default_node is selected by user, set it on the main selector outbound
 	if (options.default_node && p.outbounds && type(p.outbounds) === 'array') {
+		let target_sel = 'proxy';
+		let has_proxy_sel = false;
+		for (let ob0 in p.outbounds) {
+			if (ob0 && ob0.type === 'selector' && ob0.tag === 'proxy') {
+				has_proxy_sel = true;
+				break;
+			}
+		}
+		if (!has_proxy_sel) {
+			for (let ob0 in p.outbounds) {
+				if (ob0 && ob0.type === 'selector' && ob0.tag) {
+					target_sel = ob0.tag;
+					break;
+				}
+			}
+		}
 		for (let ob in p.outbounds) {
-			if (ob.type === 'selector' && ob.tag === 'proxy') {
+			if (ob.type === 'selector' && ob.tag === target_sel) {
 				let matched = null;
 				if (type(ob.outbounds) === 'array') {
 					if (options.default_node === 'auto' && first_urltest_tag) {

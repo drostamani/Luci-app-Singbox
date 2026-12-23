@@ -13,6 +13,8 @@ else
 fi
 IPV6_PROXY=${4:-$(uci -q get singbox.main.ipv6_proxy 2>/dev/null || echo 0)}
 DNS_PORT=6450
+MIXED_PORT=$(uci -q get singbox.main.mixed_port 2>/dev/null || echo 2080)
+case "$MIXED_PORT" in ''|*[!0-9]*) MIXED_PORT=2080 ;; esac
 FWMARK=8228
 OUT_FWMARK=8229
 TABLE=100
@@ -20,8 +22,59 @@ DIRECT_UID_PREF=500
 NOBODY_UID=$(id -u nobody 2>/dev/null || echo 65534)
 DNSMASQ_UID=$(id -u dnsmasq 2>/dev/null || echo '')
 
+get_lan_ifnames_nft() {
+	local devs="" znet d sec
+	local lan_zones=""
+	for sec in $(uci show firewall 2>/dev/null | awk -F. '/=zone$/{print $2}'); do
+		local zname
+		zname="$(uci -q get "firewall.${sec}.name" 2>/dev/null || true)"
+		case "$zname" in
+			lan|guest|LAN|GUEST|lan_*|guest_*)
+				lan_zones="$lan_zones $sec"
+				;;
+		esac
+	done
+	for sec in $lan_zones; do
+		local nets
+		nets="$(uci -q get "firewall.${sec}.network" 2>/dev/null || true)"
+		for znet in $nets; do
+			if command -v ubus >/dev/null 2>&1; then
+				d="$(ubus call "network.interface.${znet}" status 2>/dev/null | awk -F'"' '/"l3_device":|"device":/{print $4; exit}')"
+				[ -n "$d" ] && devs="$devs $d"
+			fi
+			d="$(uci -q get "network.${znet}.device" 2>/dev/null || uci -q get "network.${znet}.ifname" 2>/dev/null || true)"
+			[ -n "$d" ] && devs="$devs $d"
+		done
+		local zdevs
+		zdevs="$(uci -q get "firewall.${sec}.device" 2>/dev/null || true)"
+		[ -n "$zdevs" ] && devs="$devs $zdevs"
+	done
+	if [ -z "$devs" ] && command -v ubus >/dev/null 2>&1; then
+		d="$(ubus call network.interface.lan status 2>/dev/null | awk -F'"' '/"l3_device":|"device":/{print $4; exit}')"
+		[ -n "$d" ] && devs="$d"
+	fi
+	if [ -z "$devs" ]; then
+		devs="$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || true)"
+	fi
+	local out="" seen=" "
+	for d in $devs; do
+		case "$d" in
+			""|*[!A-Za-z0-9._-]*) continue ;;
+		esac
+		case "$seen" in
+			*" $d "*) continue ;;
+		esac
+		seen="${seen}${d} "
+		[ -n "$out" ] && out="$out, \"$d\"" || out="\"$d\""
+	done
+	[ -n "$out" ] || out='"br-lan"'
+	printf '%s' "$out"
+}
+
 provision_fw4_zone() {
 	local changed=0
+	local lan_zone_sec=""
+	lan_zone_sec="$(uci show firewall 2>/dev/null | awk -F. '/\.name='\''lan'\''$/{print $2; exit}')"
 	if ! uci -q get firewall.singbox >/dev/null; then
 		uci set firewall.singbox=zone
 		uci set firewall.singbox.name='singbox'
@@ -37,8 +90,8 @@ provision_fw4_zone() {
 		uci set firewall.singbox.mtu_fix='1'
 		changed=1
 	fi
-	if [ "$(uci -q get firewall.@zone[0].mtu_fix)" != "1" ]; then
-		uci set firewall.@zone[0].mtu_fix='1' 2>/dev/null || true
+	if [ -n "$lan_zone_sec" ] && [ "$(uci -q get "firewall.${lan_zone_sec}.mtu_fix")" != "1" ]; then
+		uci set "firewall.${lan_zone_sec}.mtu_fix=1" 2>/dev/null || true
 		changed=1
 	fi
 	if ! uci -q get firewall.singbox_fwd_lan >/dev/null; then
@@ -53,10 +106,9 @@ provision_fw4_zone() {
 		uci set firewall.singbox_fwd_lan_in.dest='lan'
 		changed=1
 	fi
-	if ! uci -q get firewall.singbox_fwd_wan >/dev/null; then
-		uci set firewall.singbox_fwd_wan=forwarding
-		uci set firewall.singbox_fwd_wan.src='wan'
-		uci set firewall.singbox_fwd_wan.dest='singbox'
+	# Remove legacy unsolicited WAN -> singbox forwarding if present
+	if uci -q get firewall.singbox_fwd_wan >/dev/null; then
+		uci delete firewall.singbox_fwd_wan 2>/dev/null || true
 		changed=1
 	fi
 	if ! uci -q get firewall.singbox_fwd_wan_in >/dev/null; then
@@ -66,39 +118,27 @@ provision_fw4_zone() {
 		changed=1
 	fi
 
-	# Only enable WAN bypass-gateway forwarding when WAN is on a private RFC1918 subnet
-	WAN_DEV=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
-	WAN_IP=$(ip -4 addr show "$WAN_DEV" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
-	IS_PRIV_WAN=0
-	case "$WAN_IP" in
-		10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) IS_PRIV_WAN=1 ;;
-	esac
-	if [ "$IS_PRIV_WAN" -eq 1 ]; then
-		if ! uci -q get firewall.wan_fwd_wan >/dev/null; then
-			uci set firewall.wan_fwd_wan=forwarding
-			uci set firewall.wan_fwd_wan.src='wan'
-			uci set firewall.wan_fwd_wan.dest='wan'
-			changed=1
-		fi
-		if [ "$(uci -q get firewall.@zone[1].forward)" != "ACCEPT" ]; then
-			uci set firewall.@zone[1].forward='ACCEPT' 2>/dev/null || true
-			changed=1
-		fi
-	fi
 	if [ "$MODE" = "tproxy" ] && [ -d /usr/share/nftables.d ]; then
 		mkdir -p /usr/share/nftables.d/chain-pre/input /usr/share/nftables.d/chain-pre/forward
-		if [ ! -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ]; then
-			echo 'meta mark 0x2024 accept comment "!singbox: Bypass syn_flood for TPROXY packets"' > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
+		local lan_ifs_nft
+		lan_ifs_nft="$(get_lan_ifnames_nft)"
+		local desired_input="iifname { \"lo\", ${lan_ifs_nft} } meta mark 0x2024 accept comment \"!singbox: Bypass syn_flood for LAN TPROXY packets\""
+		local cur_input=""
+		[ -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ] && cur_input="$(cat /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft 2>/dev/null || true)"
+		if [ "$cur_input" != "$desired_input" ]; then
+			printf '%s\n' "$desired_input" > /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft
 			changed=1
 		elif ! nft list chain inet fw4 input 2>/dev/null | grep -q '0x0*2024'; then
 			changed=1
 		fi
-		if [ ! -f /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft ]; then
-			cat << 'EOF' > /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft
-meta mark { 0x2024, 0x2025 } accept comment "!singbox: Bypass flow_offloading for TPROXY traffic"
-iifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN ingress"
-oifname "tun0" accept comment "!singbox: Bypass flow_offloading for TUN egress"
-EOF
+		local desired_fwd
+		desired_fwd='ct state established,related meta mark { 0x2024, 0x2025 } accept comment "!singbox: Bypass flow_offloading for established TPROXY traffic"
+ct state established,related iifname "tun0" accept comment "!singbox: Bypass flow_offloading for established TUN ingress"
+ct state established,related oifname "tun0" accept comment "!singbox: Bypass flow_offloading for established TUN egress"'
+		local cur_fwd=""
+		[ -f /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft ] && cur_fwd="$(cat /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft 2>/dev/null || true)"
+		if [ "$cur_fwd" != "$desired_fwd" ]; then
+			printf '%s\n' "$desired_fwd" > /usr/share/nftables.d/chain-pre/forward/99-singbox-offload.nft
 			changed=1
 		fi
 	elif [ "$MODE" != "tproxy" ] && [ -f /usr/share/nftables.d/chain-pre/input/99-singbox-tproxy.nft ]; then
@@ -139,7 +179,7 @@ enable_output_hook() {
 	local dnsmasq_rule=""
 	[ -n "$DNSMASQ_UID" ] && dnsmasq_rule="meta skuid $DNSMASQ_UID return"
 
-	local v6_cidr_rule="ip6 daddr { ::1/128, fd00::/8, fe80::/10, ff00::/8 } return"
+	local v6_cidr_rule="ip6 daddr { ::1/128, fc00::/7, fe80::/10, ff00::/8 } return"
 	local v6_mark_rule="meta nfproto ipv6 meta l4proto { tcp, udp } meta mark set $OUT_FWMARK"
 	if [ "$IPV6_PROXY" != "1" ]; then
 		v6_cidr_rule="meta nfproto ipv6 return"
@@ -165,26 +205,6 @@ table inet singbox {
 EOF
 }
 
-get_lan_ifnames_nft() {
-	local devs="" d
-	if command -v ubus >/dev/null 2>&1; then
-		d=$(ubus call network.interface.lan status 2>/dev/null | awk -F'"' '/"l3_device":|"device":/{print $4; exit}')
-		[ -n "$d" ] && devs="$d"
-	fi
-	if [ -z "$devs" ]; then
-		devs=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || true)
-	fi
-	local out=""
-	for d in $devs; do
-		case "$d" in
-			""|*[!A-Za-z0-9._-]*) continue ;;
-		esac
-		[ -n "$out" ] && out="$out, \"$d\"" || out="\"$d\""
-	done
-	[ -n "$out" ] || out='"br-lan"'
-	printf '%s' "$out"
-}
-
 start_nft() {
 	provision_fw4_zone
 	setup_direct_uid_rules
@@ -196,34 +216,28 @@ start_nft() {
 	fi
 	nft 'add table inet singbox' 2>/dev/null
 	nft 'flush table inet singbox' 2>/dev/null
-	nft -f - <<EOF
+	if [ -n "$v6_fwd_reject" ]; then
+		nft -f - <<EOF
 table inet singbox {
 	chain forward {
 		type filter hook forward priority filter - 1; policy accept;
-		iifname "tun0" accept
-		oifname "tun0" accept
 		$v6_fwd_reject
-	}
-	chain input {
-		type filter hook input priority filter - 1; policy accept;
-		iifname "tun0" accept
-		iifname "lo" meta l4proto { tcp, udp } th dport { 53, $DNS_PORT, 2080 } accept
-		iifname { $lan_ifs_nft } meta l4proto { tcp, udp } th dport { 53, $DNS_PORT, 2080 } accept
 	}
 }
 EOF
+	fi
 
 	if [ "$MODE" = "tproxy" ]; then
 		local v6_pre_cidr="ip6 daddr { ::1/128, fc00::/7, fe80::/10, ff00::/8 } return"
 		local v6_pre_tproxy=""
 		if [ "$IPV6_PROXY" = "1" ]; then
-			v6_pre_cidr="ip6 daddr { ::1/128, fd00::/8, fe80::/10, ff00::/8 } return"
 			v6_pre_tproxy="meta nfproto ipv6 meta l4proto { tcp, udp } tproxy ip6 to :$PORT meta mark set $FWMARK accept"
 		fi
 		nft -f - <<EOF
 table inet singbox {
 	chain prerouting {
 		type filter hook prerouting priority mangle; policy accept;
+		iifname != { "lo", $lan_ifs_nft } return
 		iif "lo" meta mark != $OUT_FWMARK return
 		meta l4proto != { tcp, udp } return
 		meta mark $FWMARK return
@@ -236,14 +250,14 @@ table inet singbox {
 	}
 }
 EOF
-		ip rule del fwmark $FWMARK table $TABLE 2>/dev/null
-		ip rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+		while ip rule del fwmark $FWMARK table $TABLE 2>/dev/null; do :; done
+		while ip rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null; do :; done
 		ip rule add pref 8000 fwmark $FWMARK table $TABLE
 		ip rule add pref 8001 fwmark $OUT_FWMARK table $TABLE
 		ip route flush table $TABLE
 		ip route add local 0.0.0.0/0 dev lo table $TABLE
-		ip -6 rule del fwmark $FWMARK table $TABLE 2>/dev/null
-		ip -6 rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+		while ip -6 rule del fwmark $FWMARK table $TABLE 2>/dev/null; do :; done
+		while ip -6 rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null; do :; done
 		ip -6 route flush table $TABLE 2>/dev/null
 		if [ "$IPV6_PROXY" = "1" ]; then
 			ip -6 rule add pref 8000 fwmark $FWMARK table $TABLE
@@ -255,27 +269,28 @@ EOF
 
 stop_nft() {
 	nft 'delete table inet singbox' 2>/dev/null
-	ip rule del pref $DIRECT_UID_PREF 2>/dev/null
-	ip rule del fwmark $FWMARK table $TABLE 2>/dev/null
-	ip rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+	while ip rule del pref $DIRECT_UID_PREF 2>/dev/null; do :; done
+	while ip rule del fwmark $FWMARK table $TABLE 2>/dev/null; do :; done
+	while ip rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null; do :; done
 	ip route flush table $TABLE 2>/dev/null
-	ip -6 rule del pref $DIRECT_UID_PREF 2>/dev/null
-	ip -6 rule del fwmark $FWMARK table $TABLE 2>/dev/null
-	ip -6 rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null
+	while ip -6 rule del pref $DIRECT_UID_PREF 2>/dev/null; do :; done
+	while ip -6 rule del fwmark $FWMARK table $TABLE 2>/dev/null; do :; done
+	while ip -6 rule del fwmark $OUT_FWMARK table $TABLE 2>/dev/null; do :; done
 	ip -6 route flush table $TABLE 2>/dev/null
 }
 
 port_is_listening() {
 	local p="$1"
-	if command -v ss >/dev/null 2>&1; then
-		ss -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
-	fi
-	if command -v netstat >/dev/null 2>&1; then
-		netstat -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
-	fi
 	local hex_p
 	hex_p="$(printf '%04X' "$p" 2>/dev/null)"
+	if command -v ss >/dev/null 2>&1; then
+		ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+	fi
+	if command -v netstat >/dev/null 2>&1; then
+		netstat -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+	fi
 	[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && $4=="0A" && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && return 0
+	[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/udp /proc/net/udp6 2>/dev/null && return 0
 	return 1
 }
 

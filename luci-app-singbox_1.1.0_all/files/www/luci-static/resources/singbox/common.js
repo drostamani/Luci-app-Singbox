@@ -14,15 +14,32 @@ if (typeof document !== 'undefined' && !document.getElementById('sb-theme-css'))
 	cssLink.href = (typeof L !== 'undefined' && L.resource) ? L.resource('singbox/singbox.css') : '/luci-static/resources/singbox/singbox.css';
 	head.appendChild(cssLink);
 
-	// Detect LuCI light vs dark background dynamically for crisp Bootstrap / Argon parity
+	// Detect LuCI light vs dark background dynamically across common theme containers
 	const syncLuciTheme = function() {
 		try {
-			const bg = window.getComputedStyle(document.body).backgroundColor || '';
-			const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?/);
-			if (m && (!m[4] || parseFloat(m[4]) > 0.1)) {
-				const luma = 0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10);
-				document.documentElement.classList.toggle('sb-theme-light', luma > 140);
-				document.documentElement.classList.toggle('sb-theme-dark', luma <= 140);
+			const cands = [
+				document.getElementById('maincontent'),
+				document.querySelector('.main-right'),
+				document.body,
+				document.documentElement
+			];
+			let resolved = false;
+			for (let i = 0; i < cands.length; i++) {
+				if (!cands[i]) continue;
+				const bg = window.getComputedStyle(cands[i]).backgroundColor || '';
+				const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?/);
+				if (m && (!m[4] || parseFloat(m[4]) > 0.1)) {
+					const luma = 0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10);
+					document.documentElement.classList.toggle('sb-theme-light', luma > 140);
+					document.documentElement.classList.toggle('sb-theme-dark', luma <= 140);
+					resolved = true;
+					break;
+				}
+			}
+			if (!resolved && window.matchMedia) {
+				const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+				document.documentElement.classList.toggle('sb-theme-light', !prefersDark);
+				document.documentElement.classList.toggle('sb-theme-dark', prefersDark);
 			}
 		} catch (e) {}
 	};
@@ -31,6 +48,12 @@ if (typeof document !== 'undefined' && !document.getElementById('sb-theme-css'))
 	} else {
 		syncLuciTheme();
 	}
+	try {
+		if (window.matchMedia) {
+			const mq = window.matchMedia('(prefers-color-scheme: dark)');
+			if (mq && mq.addEventListener) mq.addEventListener('change', syncLuciTheme);
+		}
+	} catch (e) {}
 }
 
 const callStatus = rpc.declare({
@@ -304,6 +327,9 @@ return baseclass.extend({
 				return data.result[1] || {};
 			}
 			const code = (data && Array.isArray(data.result)) ? data.result[0] : 'unknown';
+			if (code === 6) {
+				throw new Error(_('Session expired or permission denied. Please refresh the page and log in again.'));
+			}
 			throw new Error(_('Speed test RPC error (code: ') + code + ')');
 		});
 	},
@@ -370,15 +396,17 @@ return baseclass.extend({
 		const paneMap = {};
 		const itemMap = {};
 
-		function setActive(id, skipHash) {
+		function setActive(id, skipHash, focusBtn) {
 			if (!itemMap[id]) return;
 			activeId = id;
 			list.forEach(function(it) {
 				const isCur = (it.id === id);
 				btnMap[it.id].className = 'sb-subtab-btn' + (isCur ? ' is-active' : '');
 				btnMap[it.id].setAttribute('aria-selected', isCur ? 'true' : 'false');
+				btnMap[it.id].setAttribute('tabindex', isCur ? '0' : '-1');
 				paneMap[it.id].style.display = isCur ? 'block' : 'none';
 			});
+			if (focusBtn && btnMap[id]) btnMap[id].focus();
 			if (!skipHash) {
 				try {
 					if (window.history && window.history.replaceState) {
@@ -391,22 +419,41 @@ return baseclass.extend({
 			}
 		}
 
-		list.forEach(function(it) {
+		list.forEach(function(it, idx) {
 			itemMap[it.id] = it;
+			const tabId = 'sb-tab-' + it.id;
+			const paneId = 'sb-pane-' + it.id;
+			const isCur = (it.id === activeId);
 			const labelSpan = E('span', { class: 'sb-subtab-text' }, it.label);
 			const btn = E('button', {
 				type: 'button',
+				id: tabId,
 				role: 'tab',
-				class: 'sb-subtab-btn' + (it.id === activeId ? ' is-active' : ''),
-				'aria-selected': (it.id === activeId) ? 'true' : 'false',
-				click: function() { setActive(it.id, false); }
+				class: 'sb-subtab-btn' + (isCur ? ' is-active' : ''),
+				'aria-selected': isCur ? 'true' : 'false',
+				'aria-controls': paneId,
+				tabindex: isCur ? '0' : '-1',
+				click: function() { setActive(it.id, false); },
+				keydown: function(ev) {
+					let nextIdx = -1;
+					if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % list.length;
+					else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + list.length) % list.length;
+					else if (ev.key === 'Home') nextIdx = 0;
+					else if (ev.key === 'End') nextIdx = list.length - 1;
+					if (nextIdx >= 0) {
+						ev.preventDefault();
+						setActive(list[nextIdx].id, false, true);
+					}
+				}
 			}, [labelSpan]);
 			btnMap[it.id] = btn;
 			navBar.appendChild(btn);
 
 			const pane = E('div', {
+				id: paneId,
 				role: 'tabpanel',
-				style: 'display: ' + (it.id === activeId ? 'block' : 'none') + ';'
+				'aria-labelledby': tabId,
+				style: 'display: ' + (isCur ? 'block' : 'none') + ';'
 			}, Array.isArray(it.content) ? it.content : [it.content]);
 			paneMap[it.id] = pane;
 			bodyWrap.appendChild(pane);

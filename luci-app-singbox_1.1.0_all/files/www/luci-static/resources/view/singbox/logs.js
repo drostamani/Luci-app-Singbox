@@ -20,16 +20,37 @@ return view.extend({
 		let isLogEnabled = (features.log_enabled !== false && features.log_level !== 'off');
 
 		// 1. Live Active Connections Sub-tab
-		const connTotalVal = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, '-');
-		const connDlVal = E('span', { class: 'sb-stat-value', style: 'color: #10b981;' }, '-');
-		const connUlVal = E('span', { class: 'sb-stat-value', style: 'color: #38bdf8;' }, '-');
+		const connTotalVal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-link);' }, '-');
+		const connDlVal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-ok);' }, '-');
+		const connUlVal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-info);' }, '-');
 		const connTableBody = E('tbody', {});
-		const connStatusText = E('div', { class: 'sb-muted', style: 'font-size: 12px; margin-top: 10px;' }, _('Loading active connections...'));
+		const connStatusText = E('div', { class: 'sb-muted', 'aria-live': 'polite', style: 'font-size: 12px; margin-top: 10px;' }, _('Loading active connections...'));
 		let isConnExpanded = true;
 		let lastConnTotal = 0;
+		let connAutoRefresh = false;
 
-		const connCollapsibleBody = E('div', { style: 'display: block;' }, [
-			connStatusText,
+		const connFilterInput = E('input', {
+			type: 'text',
+			class: 'cbi-input-text sb-large-input',
+			'aria-label': _('Filter connections'),
+			placeholder: _('🔍 Filter by host, client IP, or route...'),
+			style: 'max-width: 300px; min-height: 38px; font-size: 13px; margin-top: 10px;',
+			input: function() { applyConnFilter(); }
+		});
+
+		function applyConnFilter() {
+			const q = connFilterInput.value.toLowerCase().trim();
+			connTableBody.querySelectorAll('tr').forEach(function(tr) {
+				const txt = (tr.dataset.search || tr.textContent || '').toLowerCase();
+				tr.style.display = (!q || txt.indexOf(q) >= 0) ? '' : 'none';
+			});
+		}
+
+		const connCollapsibleBody = E('div', { id: 'sb-conn-table-wrap', style: 'display: block;' }, [
+			E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;' }, [
+				connFilterInput,
+				connStatusText
+			]),
 			E('div', { class: 'sb-table-wrap', style: 'max-height: 440px;' }, [
 				E('table', { class: 'sb-table' }, [
 					E('thead', {}, [
@@ -38,7 +59,7 @@ return view.extend({
 							E('th', {}, _('Client')),
 							E('th', {}, _('Route Chain')),
 							E('th', {}, _('Traffic')),
-							E('th', { style: 'text-align: right;' }, _('Action'))
+							E('th', { style: 'text-align: end;' }, _('Action'))
 						])
 					]),
 					connTableBody
@@ -49,6 +70,7 @@ return view.extend({
 		let subTabs = null;
 
 		function syncConnToggleLabel() {
+			connToggleBtn.setAttribute('aria-expanded', isConnExpanded ? 'true' : 'false');
 			if (isConnExpanded) {
 				connToggleBtn.textContent = '▲ ' + _('Collapse Table');
 			} else {
@@ -62,6 +84,8 @@ return view.extend({
 		const connToggleBtn = E('button', {
 			type: 'button',
 			class: 'sb-touch-btn',
+			'aria-expanded': 'true',
+			'aria-controls': 'sb-conn-table-wrap',
 			style: 'min-height: 38px; font-size: 13px;',
 			click: function() {
 				isConnExpanded = !isConnExpanded;
@@ -98,7 +122,7 @@ return view.extend({
 				const closeOneBtn = E('button', {
 					type: 'button',
 					class: 'sb-touch-btn sb-power-stop',
-					style: 'min-height: 28px; padding: 3px 9px; font-size: 12px;',
+					style: 'min-height: 36px; min-width: 36px; padding: 4px 10px; font-size: 13px;',
 					title: _('Close connection'),
 					'aria-label': _('Close connection'),
 					click: function() {
@@ -117,23 +141,26 @@ return view.extend({
 					}
 				}, '✕');
 
-				connTableBody.appendChild(E('tr', {}, [
-					E('td', { style: 'word-break: break-all; font-family: monospace;' }, [
+				connTableBody.appendChild(E('tr', {
+					'data-search': [c.dst || '', c.src || '', c.chains || '', c.rule || ''].join(' ')
+				}, [
+					E('td', { style: 'word-break: break-all; font-family: monospace; direction: ltr;' }, [
 						E('div', { style: 'font-weight: 600;' }, c.dst || '-'),
 						E('div', { class: 'sb-muted', style: 'font-size: 11px;' }, ((c.network || '').toUpperCase() + (c.type ? (' · ' + c.type) : '')))
 					]),
-					E('td', { style: 'font-family: monospace; white-space: nowrap;' }, c.src || '-'),
+					E('td', { style: 'font-family: monospace; white-space: nowrap; direction: ltr;' }, c.src || '-'),
 					E('td', {}, [
-						E('div', { style: 'font-weight: 600; color: #3b82f6;' }, c.chains || '-'),
+						E('div', { style: 'font-weight: 600; color: var(--sb-link);' }, c.chains || '-'),
 						E('div', { class: 'sb-muted', style: 'font-size: 11px;' }, c.rule || '')
 					]),
-					E('td', { style: 'white-space: nowrap; font-family: monospace;' }, [
-						E('div', { style: 'color: #10b981;' }, '↓ ' + sb.formatBytes(c.download || 0)),
-						E('div', { style: 'color: #38bdf8;' }, '↑ ' + sb.formatBytes(c.upload || 0))
+					E('td', { style: 'white-space: nowrap; font-family: monospace; direction: ltr;' }, [
+						E('div', { style: 'color: var(--sb-accent-ok);' }, '↓ ' + sb.formatBytes(c.download || 0)),
+						E('div', { style: 'color: var(--sb-accent-info);' }, '↑ ' + sb.formatBytes(c.upload || 0))
 					]),
-					E('td', { style: 'text-align: right;' }, [closeOneBtn])
+					E('td', { style: 'text-align: end;' }, [closeOneBtn])
 				]));
 			});
+			applyConnFilter();
 		}
 
 		function loadConnections() {
@@ -154,24 +181,50 @@ return view.extend({
 			click: function() { loadConnections(); }
 		}, '🔄 ' + _('Refresh'));
 
+		const connAutoBtn = E('button', {
+			type: 'button',
+			'aria-pressed': 'false',
+			class: 'sb-touch-btn sb-touch-btn-secondary',
+			style: 'min-height: 38px; font-size: 13px;',
+			click: function() {
+				connAutoRefresh = !connAutoRefresh;
+				connAutoBtn.setAttribute('aria-pressed', connAutoRefresh ? 'true' : 'false');
+				connAutoBtn.className = 'sb-touch-btn ' + (connAutoRefresh ? 'sb-touch-btn-primary' : 'sb-touch-btn-secondary');
+				connAutoBtn.textContent = connAutoRefresh ? ('⏸ ' + _('Auto (3s): ON')) : ('▶ ' + _('Auto (3s): OFF'));
+			}
+		}, '▶ ' + _('Auto (3s): OFF'));
+
 		const connCloseAllBtn = E('button', {
 			type: 'button',
 			class: 'sb-touch-btn sb-power-stop',
 			style: 'min-height: 38px; font-size: 13px;',
 			click: function() {
-				connCloseAllBtn.disabled = true;
-				sb.closeConnection('all').then(function(res) {
-					connCloseAllBtn.disabled = false;
-					if (res && res.success === false) {
-						ui.addNotification(null, E('p', {}, res.error || _('Failed to close connections.')));
-						return;
-					}
-					ui.addNotification(null, E('p', {}, _('All active connections closed.')), 'info');
-					loadConnections();
-				}).catch(function(err) {
-					connCloseAllBtn.disabled = false;
-					ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to close connections.')));
-				});
+				ui.showModal(_('Close All Connections?'), [
+					E('p', {}, _('This will immediately terminate all active proxy connections across your LAN.')),
+					E('div', { class: 'right', style: 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;' }, [
+						E('button', { type: 'button', class: 'cbi-button cbi-button-neutral', click: ui.hideModal }, _('Cancel')),
+						E('button', {
+							type: 'button',
+							class: 'sb-touch-btn sb-power-stop',
+							click: function() {
+								ui.hideModal();
+								connCloseAllBtn.disabled = true;
+								sb.closeConnection('all').then(function(res) {
+									connCloseAllBtn.disabled = false;
+									if (res && res.success === false) {
+										ui.addNotification(null, E('p', {}, res.error || _('Failed to close connections.')));
+										return;
+									}
+									ui.addNotification(null, E('p', {}, _('All active connections closed.')), 'info');
+									loadConnections();
+								}).catch(function(err) {
+									connCloseAllBtn.disabled = false;
+									ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to close connections.')));
+								});
+							}
+						}, _('Close All'))
+					])
+				]);
 			}
 		}, '🗑️ ' + _('Close All'));
 
@@ -183,6 +236,7 @@ return view.extend({
 				]),
 				E('div', { class: 'sb-card-actions' }, [
 					connToggleBtn,
+					connAutoBtn,
 					connRefreshBtn,
 					connCloseAllBtn
 				])
@@ -232,14 +286,66 @@ return view.extend({
 			class: 'sb-touch-btn sb-touch-btn-secondary',
 			style: 'padding: 8px 14px; font-size: 13px; min-height: 38px;'
 		}, [
-			E('span', { style: 'margin-right: 4px;' }, '🧹'),
+			E('span', { style: 'margin-inline-end: 4px;' }, '🧹'),
 			_('Clear Display')
 		]);
+
+		let isLogPaused = false;
+		let lastLogLines = initialLogs.slice();
+
+		const logFilterInput = E('input', {
+			type: 'text',
+			class: 'cbi-input-text sb-large-input',
+			'aria-label': _('Filter logs'),
+			placeholder: _('🔍 Filter log keyword or level (e.g. error, dns)...'),
+			style: 'max-width: 340px; min-height: 38px; font-size: 13px; margin-bottom: 8px;',
+			input: function() { renderLogLines(lastLogLines, true); }
+		});
+
+		const pauseLogBtn = E('button', {
+			type: 'button',
+			'aria-pressed': 'false',
+			class: 'sb-touch-btn sb-touch-btn-secondary',
+			style: 'padding: 8px 14px; font-size: 13px; min-height: 38px;',
+			click: function() {
+				isLogPaused = !isLogPaused;
+				pauseLogBtn.setAttribute('aria-pressed', isLogPaused ? 'true' : 'false');
+				pauseLogBtn.textContent = isLogPaused ? ('▶ ' + _('Resume')) : ('⏸ ' + _('Pause'));
+			}
+		}, '⏸ ' + _('Pause'));
+
+		const copyLogBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn sb-touch-btn-secondary',
+			style: 'padding: 8px 14px; font-size: 13px; min-height: 38px;',
+			click: function() {
+				const txt = pre.textContent || '';
+				if (navigator.clipboard && navigator.clipboard.writeText) {
+					navigator.clipboard.writeText(txt).then(function() {
+						ui.addNotification(null, E('p', {}, _('Logs copied to clipboard.')), 'info');
+					}).catch(function() {
+						ui.addNotification(null, E('p', {}, _('Clipboard permission denied.')));
+					});
+				}
+			}
+		}, '📋 ' + _('Copy'));
 
 		const pre = E('pre', {
 			class: 'sb-code-pre',
 			style: 'height: 480px; max-height: 62vh; overflow-y: scroll;'
 		}, isLogEnabled ? ((initialLogs && initialLogs.length > 0) ? initialLogs.join('\n') : _('No logs available yet...')) : _('(Logging is disabled. Click "Turn ON Logging" above to stream real-time logs.)'));
+
+		function renderLogLines(lines, force) {
+			lastLogLines = Array.isArray(lines) ? lines : [];
+			const q = logFilterInput.value.toLowerCase().trim();
+			const filtered = q ? lastLogLines.filter(function(l) { return String(l || '').toLowerCase().indexOf(q) >= 0; }) : lastLogLines;
+			const nextTxt = filtered.length > 0 ? filtered.join('\n') : _('No matching logs...');
+			if (force || pre.textContent !== nextTxt) {
+				const nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 40;
+				pre.textContent = nextTxt;
+				if (nearBottom) pre.scrollTop = pre.scrollHeight;
+			}
+		}
 
 		const statusDesc = E('p', { class: 'sb-muted', style: 'margin: 0; font-size: 12px;' },
 			isLogEnabled
@@ -249,7 +355,7 @@ return view.extend({
 
 		const controlCard = E('div', {
 			class: 'sb-hero-card',
-			style: 'margin-bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-left: 4px solid ' + (isLogEnabled ? '#10b981' : '#f59e0b') + ';'
+			style: 'margin-bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-inline-start: 4px solid ' + (isLogEnabled ? 'var(--sb-accent-ok)' : 'var(--sb-accent-warn)') + ';'
 		}, [
 			E('div', { style: 'display: flex; flex-direction: column; gap: 4px;' }, [
 				E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
@@ -260,13 +366,15 @@ return view.extend({
 			]),
 			E('div', { class: 'sb-card-actions' }, [
 				toggleBtn,
+				pauseLogBtn,
+				copyLogBtn,
 				clearBtn
 			])
 		]);
 
 		function syncLogVisual(enabledState) {
 			isLogEnabled = enabledState;
-			controlCard.style.borderLeft = '4px solid ' + (enabledState ? '#10b981' : '#f59e0b');
+			controlCard.style.borderInlineStart = '4px solid ' + (enabledState ? 'var(--sb-accent-ok)' : 'var(--sb-accent-warn)');
 			statusPill.style.background = enabledState ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)';
 			statusPill.style.color = enabledState ? '#10b981' : '#f59e0b';
 			statusPill.style.border = enabledState ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)';
@@ -331,14 +439,13 @@ return view.extend({
 			{
 				id: 'logs',
 				label: '📜 ' + _('Live Logs'),
-				content: [controlCard, E('div', { class: 'cbi-section' }, [pre])],
+				content: [controlCard, E('div', { class: 'cbi-section' }, [logFilterInput, pre])],
 				onActivate: function() {
 					if (!isLogEnabled) return;
 					sb.getLogs(150).then(function(lres) {
 						const lines = (lres && lres.logs) ? lres.logs : (Array.isArray(lres) ? lres : []);
 						if (lines && lines.length > 0) {
-							pre.textContent = lines.join('\n');
-							pre.scrollTop = pre.scrollHeight;
+							renderLogLines(lines, false);
 						}
 					}).catch(function(err) {
 						ui.addNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to load logs.')));
@@ -352,16 +459,15 @@ return view.extend({
 		let lastLogPollErr = false;
 		poll.add(function() {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return Promise.resolve();
-			if (!isLogEnabled || subTabs.getActive() !== 'logs') return Promise.resolve();
+			if (subTabs.getActive() === 'connections' && connAutoRefresh) {
+				return loadConnections();
+			}
+			if (!isLogEnabled || isLogPaused || subTabs.getActive() !== 'logs') return Promise.resolve();
 			return sb.getLogs(150).then(function(res) {
 				lastLogPollErr = false;
 				const lines = (res && res.logs) ? res.logs : (Array.isArray(res) ? res : []);
 				if (lines && lines.length > 0) {
-					const nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 40;
-					pre.textContent = lines.join('\n');
-					if (nearBottom) {
-						pre.scrollTop = pre.scrollHeight;
-					}
+					renderLogLines(lines, false);
 				}
 			}).catch(function(err) {
 				if (!lastLogPollErr) {

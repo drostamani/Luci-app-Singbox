@@ -53,7 +53,10 @@ return view.extend({
 					if (queue.length === 0) {
 						if (active === 0) {
 							pingAllBtn.disabled = false;
-							pingAllBtn.innerHTML = '<span>⚡</span> ' + _('Ping All Nodes');
+							pingAllBtn.replaceChildren(
+								E('span', {}, '⚡'),
+								document.createTextNode(' ' + _('Ping All Nodes'))
+							);
 						}
 						return;
 					}
@@ -104,9 +107,43 @@ return view.extend({
 				cards.forEach(function(c) { grid.appendChild(c); });
 			}
 		}, [
-			E('span', { style: 'margin-right: 4px;' }, '↕️'),
+			E('span', { style: 'margin-inline-end: 4px;' }, '↕️'),
 			_('Sort by Ping')
 		]);
+
+		function quickSelectSpecial(targetTag, label) {
+			ui.showModal(_('Switching...'), [E('p', { class: 'spinning' }, _('Activating: ') + label)]);
+			sb.selectNode(targetTag).then(function(res) {
+				ui.hideModal();
+				if (!res || res.success === false) {
+					ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to switch node.')));
+					return;
+				}
+				grid.querySelectorAll('.sb-node-card').forEach(function(c) {
+					c.classList.remove('sb-node-active');
+					const b = c.querySelector('.sb-select-node-btn');
+					if (b) { b.classList.remove('sb-touch-btn-primary'); b.textContent = _('Select'); }
+				});
+				ui.addNotification(null, E('p', {}, '✓ ' + _('Active node switched to: ') + (res.current_node || label)), 'info');
+			}).catch(function(e) {
+				ui.hideModal();
+				ui.addNotification(null, E('p', {}, e.message || e));
+			});
+		}
+
+		const autoModeBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn sb-touch-btn-secondary',
+			style: 'min-height: 44px; font-size: 13px;',
+			click: function() { quickSelectSpecial('auto', _('Auto (URL Test)')); }
+		}, '⚡ ' + _('Auto'));
+
+		const directModeBtn = E('button', {
+			type: 'button',
+			class: 'sb-touch-btn sb-touch-btn-secondary',
+			style: 'min-height: 44px; font-size: 13px;',
+			click: function() { quickSelectSpecial('direct', _('Direct')); }
+		}, '➡️ ' + _('Direct'));
 
 		// Quick Search / Filter Input
 		const searchInput = E('input', {
@@ -121,7 +158,7 @@ return view.extend({
 			const query = searchInput.value.toLowerCase().trim();
 			const cards = grid.querySelectorAll('.sb-node-card');
 			cards.forEach(function(card) {
-				const text = card.textContent.toLowerCase();
+				const text = (card.dataset.search || '').toLowerCase();
 				const proto = (card.dataset.proto || '').toUpperCase();
 				const matchQuery = (!query || text.indexOf(query) >= 0);
 				const matchProto = (activeProtoFilter === 'ALL' || proto === activeProtoFilter);
@@ -147,12 +184,14 @@ return view.extend({
 		protoList.forEach(function(pt) {
 			const btn = E('button', {
 				type: 'button',
+				'aria-pressed': (pt === 'ALL') ? 'true' : 'false',
 				class: 'sb-chip-toggle ' + (pt === 'ALL' ? 'sb-touch-btn-primary' : ''),
 				style: 'padding: 5px 12px; font-size: 12px; border-radius: 9999px; cursor: pointer;',
 				click: function() {
 					activeProtoFilter = pt;
 					Object.keys(protoBtns).forEach(function(k) {
 						protoBtns[k].className = 'sb-chip-toggle ' + (k === pt ? 'sb-touch-btn-primary' : '');
+						protoBtns[k].setAttribute('aria-pressed', (k === pt) ? 'true' : 'false');
 					});
 					filterNodeCards();
 				}
@@ -247,6 +286,7 @@ return view.extend({
 					id: 'node-card-' + index,
 					'data-proto': proto.toUpperCase(),
 					'data-delay': '999999',
+					'data-search': [node.tag || '', node.server || '', proto].join(' '),
 					class: 'sb-node-card' + (isCurrent ? ' sb-node-active' : '') + (isAutoWinner ? ' sb-auto-winner' : '')
 				}, [
 					E('div', { class: 'sb-node-header' }, [
@@ -281,6 +321,8 @@ return view.extend({
 				]),
 				E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
 					searchInput,
+					autoModeBtn,
+					directModeBtn,
 					sortBtn,
 					pingAllBtn
 				])

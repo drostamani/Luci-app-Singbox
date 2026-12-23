@@ -9,12 +9,10 @@
           "get_logs",
           "get_features",
           "get_core_info",
-          "check_core_update",
           "get_upgrade_status",
           "get_profiles",
           "get_profile_content",
           "get_connections",
-          "get_egress_info",
           "get_dns_settings"
         ]
       },
@@ -29,6 +27,7 @@
           "update_sub",
           "select_node",
           "toggle_feature",
+          "check_core_update",
           "upgrade_core",
           "clear_cache",
           "save_profile",
@@ -41,6 +40,7 @@
           "save_dns_settings",
           "toggle_log",
           "close_connection",
+          "get_egress_info",
           "test_latency",
           "test_nat",
           "test_dns",

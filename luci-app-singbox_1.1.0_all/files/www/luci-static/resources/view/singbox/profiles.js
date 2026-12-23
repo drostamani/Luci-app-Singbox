@@ -188,9 +188,10 @@ return view.extend({
 					const lines = displayed ? displayed.split('\n').length : 0;
 					const bytes = src ? src.length : 0;
 					const sizeStr = (bytes >= 1024) ? ((bytes / 1024).toFixed(1) + ' KB') : (bytes + ' B');
-					metaPill.textContent = (activeTab === 'raw' ? _('Profile Raw Content') : _('Adapted Active Config (/tmp/singbox/config.json)')) +
-						'  |  ' + _('Size: ') + sizeStr + '  |  ' + _('Lines: ') + lines +
-						'  |  ' + _('Route: ') + routeLabel(res.update_route);
+					metaPill.replaceChildren(
+						E('span', {}, activeTab === 'raw' ? _('Profile Raw Content') : _('Adapted Active Config (/tmp/singbox/config.json)')),
+						E('span', {}, _('Size: ') + sizeStr + ' · ' + _('Lines: ') + lines + ' · ' + _('Route: ') + routeLabel(res.update_route))
+					);
 
 					rawTabBtn.className = 'sb-touch-btn ' + (activeTab === 'raw' ? 'sb-touch-btn-primary' : '');
 					activeTabBtn.className = 'sb-touch-btn ' + (activeTab === 'active' ? 'sb-touch-btn-primary' : '');
@@ -253,7 +254,8 @@ return view.extend({
 						const txt = currentDisplayedText();
 						const ext = (res.format === 'json' || activeTab === 'active') ? '.json' : '.txt';
 						const fname = (prof.name || prof.id || 'profile').replace(/[^a-zA-Z0-9._-]+/g, '_') + (activeTab === 'active' ? '_config' : '') + ext;
-						const blob = new Blob([txt], { type: 'application/json;charset=utf-8' });
+						const mime = (ext === '.json') ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8';
+						const blob = new Blob([txt], { type: mime });
 						const url = URL.createObjectURL(blob);
 						const a = document.createElement('a');
 						a.href = url;
@@ -549,17 +551,31 @@ return view.extend({
 					class: 'sb-touch-btn sb-power-stop',
 					style: 'min-height: 38px; font-size: 13px;',
 					click: function() {
-						if (!confirm(_('Are you sure you want to delete profile: ') + prof.name + '?')) return;
-						sb.deleteProfile(prof.id || prof.name).then(function(res) {
-							if (res && res.success) {
-								ui.addNotification(null, E('p', {}, _('Deleted profile: ') + prof.name), 'info');
-								reloadProfilesList();
-							} else {
-								ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to delete profile')));
-							}
-						}).catch(function(err) {
-							ui.addNotification(null, E('p', {}, err.message || err));
-						});
+						ui.showModal(_('Delete Profile?'), [
+							E('p', {}, _('Are you sure you want to delete profile: ') + (prof.name || prof.id) + '?'),
+							E('div', { class: 'right', style: 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;' }, [
+								E('button', { type: 'button', class: 'cbi-button cbi-button-neutral', click: ui.hideModal }, _('Cancel')),
+								E('button', {
+									type: 'button',
+									class: 'sb-touch-btn sb-power-stop',
+									click: function() {
+										ui.showModal(_('Deleting Profile...'), [E('p', { class: 'spinning' }, _('Removing profile and updating Sing-box...'))]);
+										sb.deleteProfile(prof.id || prof.name).then(function(res) {
+											ui.hideModal();
+											if (res && res.success) {
+												ui.addNotification(null, E('p', {}, _('Deleted profile: ') + prof.name), 'info');
+												reloadProfilesList();
+											} else {
+												ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to delete profile')));
+											}
+										}).catch(function(err) {
+											ui.hideModal();
+											ui.addNotification(null, E('p', {}, err.message || err));
+										});
+									}
+								}, _('Delete'))
+							])
+						]);
 					}
 				}, [
 					E('span', { style: 'margin-right: 4px;' }, '🗑️'),

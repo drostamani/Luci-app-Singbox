@@ -55,7 +55,7 @@ return view.extend({
 			E('option', { value: 'trace' }, 'Trace'),
 			E('option', { value: 'error' }, 'Error')
 		]);
-		logSelect.value = currentLog;
+		logSelect.value = ['warn', 'info', 'debug', 'trace', 'error'].indexOf(currentLog) >= 0 ? currentLog : 'warn';
 
 		const ipv6Select = E('select', {
 			class: 'cbi-input-select sb-large-input',
@@ -91,27 +91,38 @@ return view.extend({
 
 				sb.saveCoreSettings(nextMode, nextLog, nextLogEnabled, nextIpv6Proxy, nextDisableFakeIp).then(function(res) {
 					saveCoreBtn.disabled = false;
-					saveCoreBtn.innerHTML = '<span>💾</span> ' + _('Save & Apply');
+					saveCoreBtn.replaceChildren(
+						E('span', { style: 'margin-inline-end: 6px;' }, '💾'),
+						document.createTextNode(_('Save & Apply'))
+					);
 
 					if (res && res.success) {
 						coreResultBox.appendChild(E('div', {
 							class: 'sb-stat-pill',
-							style: 'border-left: 4px solid #10b981; color: #10b981; background: rgba(16, 185, 129, 0.1);'
+							style: 'border-inline-start: 4px solid var(--sb-accent-ok); color: var(--sb-accent-ok); background: rgba(16, 185, 129, 0.1);'
 						}, [
 							E('p', { style: 'margin: 0; font-weight: 600;' }, '✓ ' + _('Core settings saved and verified.')),
 							E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' },
 								_('Mode: ') + String(res.mode || nextMode).toUpperCase() + ' | ' +
-								_('DNS: ') + (nextDisableFakeIp ? 'Real-IP' : 'FakeIP') + ' | ' +
+								_('DNS: ') + (nextDisableFakeIp ? _('Real-IP') : _('FakeIP')) + ' | ' +
 								_('IPv6 Proxy: ') + ((res.ipv6_proxy || nextIpv6Proxy) ? _('Enabled') : _('Disabled')) + ' | ' +
 								_('Log: ') + (nextLogEnabled ? String(res.log_level || nextLog).toUpperCase() : 'OFF') +
 								(res.restarted ? (' (' + _('Service Restarted') + ')') : ''))
 						]));
 					} else {
-						ui.addNotification(null, E('p', {}, (res && res.error) ? res.error : _('Failed to save core settings')));
+						const errMsg = (res && res.error) ? res.error : _('Failed to save core settings');
+						coreResultBox.appendChild(E('div', {
+							class: 'sb-stat-pill',
+							style: 'border-inline-start: 4px solid var(--sb-accent-danger); color: var(--sb-accent-danger);'
+						}, [E('p', { style: 'margin: 0; font-weight: 600;' }, '✗ ' + errMsg)]));
+						ui.addNotification(null, E('p', {}, errMsg));
 					}
 				}).catch(function(err) {
 					saveCoreBtn.disabled = false;
-					saveCoreBtn.innerHTML = '<span>💾</span> ' + _('Save & Apply');
+					saveCoreBtn.replaceChildren(
+						E('span', { style: 'margin-inline-end: 6px;' }, '💾'),
+						document.createTextNode(_('Save & Apply'))
+					);
 					ui.addNotification(null, E('p', {}, err.message || err));
 				});
 			}

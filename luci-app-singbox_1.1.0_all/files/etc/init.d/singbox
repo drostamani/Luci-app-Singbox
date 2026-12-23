@@ -13,15 +13,27 @@ LOG_FILE=/var/log/singbox.log
 
 port_is_listening() {
 	local p="$1"
-	if command -v ss >/dev/null 2>&1; then
-		ss -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
-	fi
-	if command -v netstat >/dev/null 2>&1; then
-		netstat -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
-	fi
+	local proto="${2:-any}"
 	local hex_p
 	hex_p="$(printf '%04X' "$p" 2>/dev/null)"
-	[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && $4=="0A" && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && return 0
+	if [ "$proto" = "tcp" ] || [ "$proto" = "any" ]; then
+		if command -v ss >/dev/null 2>&1; then
+			ss -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+		fi
+		if command -v netstat >/dev/null 2>&1; then
+			netstat -tlpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+		fi
+		[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && $4=="0A" && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && return 0
+	fi
+	if [ "$proto" = "udp" ] || [ "$proto" = "any" ]; then
+		if command -v ss >/dev/null 2>&1; then
+			ss -ulpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+		fi
+		if command -v netstat >/dev/null 2>&1; then
+			netstat -ulpn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+		fi
+		[ -n "$hex_p" ] && awk -v hp=":$hex_p" 'NR>1 && index($2, hp)==(length($2)-length(hp)+1) {found=1; exit} END{exit !found}' /proc/net/udp /proc/net/udp6 2>/dev/null && return 0
+	fi
 	return 1
 }
 
@@ -31,10 +43,12 @@ wait_core_ready() {
 	local retries=0
 	while [ $retries -lt 30 ]; do
 		if pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
-			if port_is_listening 6450; then
-				if [ "$mode" != "tproxy" ] || port_is_listening "$tproxy_port"; then
-					if [ "$mode" != "tun" ] || ip link show tun0 >/dev/null 2>&1; then
-						return 0
+			if port_is_listening 6450 udp || port_is_listening 6450 tcp; then
+				if [ "$mode" != "tproxy" ] || port_is_listening "$tproxy_port" tcp; then
+					if [ "$mode" != "tproxy" ] || port_is_listening "$tproxy_port" udp; then
+						if [ "$mode" != "tun" ] || ip link show tun0 >/dev/null 2>&1; then
+							return 0
+						fi
 					fi
 				fi
 			fi
@@ -69,7 +83,9 @@ spawn_ready_hook() {
 	local pidfile="/var/run/singbox_ready.pid"
 	local old_pid
 	old_pid="$(cat "$pidfile" 2>/dev/null || true)"
-	[ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
+	if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+		kill -TERM -- "-$old_pid" 2>/dev/null || kill "$old_pid" 2>/dev/null || true
+	fi
 	rm -f "$pidfile"
 
 	(
@@ -77,13 +93,8 @@ spawn_ready_hook() {
 			[ "$(uci -q get singbox.main.enabled 2>/dev/null)" = "1" ] || exit 0
 			sh /usr/share/singbox/firewall.include output-start "$mode" "$tproxy_port"
 			setup_dnsmasq
-		elif pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; then
-			logger -t singbox -p daemon.warn "wait_core_ready timed out while sing-box is running; applying output hook and dnsmasq fallback"
-			[ "$(uci -q get singbox.main.enabled 2>/dev/null)" = "1" ] || exit 0
-			sh /usr/share/singbox/firewall.include output-start "$mode" "$tproxy_port"
-			setup_dnsmasq
 		else
-			logger -t singbox -p daemon.err "sing-box failed to become ready; skipping output hook and dnsmasq setup"
+			logger -t singbox -p daemon.err "sing-box failed to bind required sockets within timeout; skipping output hook and dnsmasq hijack to avoid blackhole"
 		fi
 		rm -f "$pidfile"
 	) </dev/null >/dev/null 2>&1 &
@@ -91,12 +102,16 @@ spawn_ready_hook() {
 }
 
 cleanup_dnsmasq() {
+	local removed=0
 	for d in /tmp/dnsmasq.*.d; do
-		if [ -d "$d" ]; then
+		if [ -f "$d/singbox.conf" ]; then
 			rm -f "$d/singbox.conf"
+			removed=1
 		fi
 	done
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || killall -HUP dnsmasq 2>/dev/null
+	if [ "$removed" -eq 1 ]; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || killall -HUP dnsmasq 2>/dev/null
+	fi
 }
 
 ready_hook() {
@@ -107,9 +122,9 @@ ready_hook() {
 }
 
 is_vm_env() {
-	if [ -d /sys/bus/virtio/drivers/virtio_net ]; then
-		return 0
-	fi
+	for _vd in /sys/bus/virtio/devices/*; do
+		[ -e "$_vd" ] && return 0
+	done
 	if grep -qE '(^|[[:space:]])hypervisor([[:space:]]|$)' /proc/cpuinfo 2>/dev/null; then
 		return 0
 	fi
@@ -163,7 +178,7 @@ start_service() {
 	local mem_kb gc_percent mem_limit sb_env
 	mem_kb="$(awk '/MemTotal/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
 	case "$mem_kb" in ''|*[!0-9]*) mem_kb=0 ;; esac
-	# Prevent virtio/NAT UDP GSO burst drops in VMs while keeping GSO enabled on physical kernels; apply 6-tier Go GC/memory budget
+	# Prevent virtio/NAT UDP GSO burst drops in VMs while keeping GSO enabled on physical kernels; apply 7-tier Go GC/memory budget
 	if [ "$mem_kb" -le 65536 ]; then
 		gc_percent=50
 		mem_limit="28MiB"
@@ -208,8 +223,10 @@ start_service() {
 stop_service() {
 	local old_pid
 	old_pid="$(cat /var/run/singbox_ready.pid 2>/dev/null || true)"
-	[ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
-	rm -f /var/run/singbox_ready.pid
+	if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+		kill -TERM -- "-$old_pid" 2>/dev/null || kill "$old_pid" 2>/dev/null || true
+	fi
+	rm -f /var/run/singbox_ready.pid /var/run/singbox_start_ts
 	cleanup_dnsmasq
 	sh /usr/share/singbox/firewall.include cleanup
 	while ip rule del lookup 2022 2>/dev/null; do :; done
@@ -221,5 +238,14 @@ stop_service() {
 
 reload_service() {
 	stop
+	local w=0
+	while [ $w -lt 10 ] && pgrep -f '/tmp/singbox/config.json' >/dev/null 2>&1; do
+		usleep 200000 2>/dev/null || sleep 1
+		w=$((w + 1))
+	done
 	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "singbox"
 }
