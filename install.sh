@@ -4,7 +4,7 @@
 # Architectures: x86_64, aarch64/arm64, armv7, armv6, mips, mipsel, mips64, riscv64, i386
 set -e
 
-APP_VER="1.0.1"
+APP_VER="1.0.2"
 SB_VER="1.14.8"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 CORE_TAR="/tmp/sing-box-core.tar.gz"
@@ -359,14 +359,38 @@ if [ -z "$APP_DIR" ] || [ ! -f "$APP_DIR/install.sh" ]; then
 	exit 1
 fi
 
+run_with_timeout() {
+	_tmo="$1"
+	shift
+	"$@" </dev/null >/dev/null 2>&1 &
+	_cpid=$!
+	_elapsed=0
+	while kill -0 "$_cpid" 2>/dev/null; do
+		if [ "$_elapsed" -ge "$_tmo" ]; then
+			kill -TERM "$_cpid" 2>/dev/null || true
+			sleep 1
+			kill -KILL "$_cpid" 2>/dev/null || true
+			wait "$_cpid" 2>/dev/null || true
+			return 124
+		fi
+		sleep 1
+		_elapsed=$((_elapsed + 1))
+	done
+	wait "$_cpid" 2>/dev/null || true
+	return 0
+}
+
 # 5. All downloads & verifications passed — NOW perform cleanup & atomic install
-echo "==> Stopping existing service and cleaning stale files..."
+echo "==> Stopping existing service..."
 if [ -x /etc/init.d/singbox ]; then
-	/etc/init.d/singbox stop >/dev/null 2>&1 || true
+	run_with_timeout 15 /etc/init.d/singbox stop || echo "[WARN] Service stop timed out; forcing cleanup..."
 fi
 killall sing-box >/dev/null 2>&1 || true
+sleep 1
+killall -9 sing-box >/dev/null 2>&1 || true
 
-rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache /tmp/singbox.uci.bak 2>/dev/null || true
+echo "==> Cleaning stale cache and legacy files..."
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache /tmp/singbox.uci.bak /var/run/singbox_ready.pid /var/run/singbox_start_ts 2>/dev/null || true
 rm -f /www/luci-static/resources/view/singbox/routing.js \
 	/www/luci-static/resources/view/singbox/dns.js \
 	/www/luci-static/resources/view/singbox/settings.js \
@@ -377,12 +401,9 @@ rm -f /www/luci-static/resources/view/singbox/routing.js \
 	/usr/share/ucode/singbox/awg.uc \
 	/usr/bin/sing-box.new 2>/dev/null || true
 
-if pkg_is_installed luci-app-singbox; then
-	if [ "$CLEAN_INSTALL" -eq 1 ]; then
-		pkg_remove luci-app-singbox >/dev/null 2>&1 || true
-	elif [ "$PKG_MGR" = "apk" ]; then
-		apk fix luci-app-singbox >/dev/null 2>&1 || true
-	fi
+if [ "$CLEAN_INSTALL" -eq 1 ] && pkg_is_installed luci-app-singbox; then
+	echo "==> --clean: removing previous luci-app-singbox package entry..."
+	run_with_timeout 20 pkg_remove luci-app-singbox || true
 fi
 
 if [ "$CLEAN_INSTALL" -eq 1 ]; then

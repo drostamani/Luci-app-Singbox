@@ -41,6 +41,9 @@ export function handle_rpc(method, params) {
 	if (method === 'upgrade_core') {
 		return core.upgrade_core(p.target_tag);
 	}
+	if (method === 'upgrade_panel') {
+		return core.upgrade_panel(p.target_tag);
+	}
 	if (method === 'get_upgrade_status') {
 		return core.get_upgrade_status();
 	}

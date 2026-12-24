@@ -29,6 +29,7 @@
           "toggle_feature",
           "check_core_update",
           "upgrade_core",
+          "upgrade_panel",
           "clear_cache",
           "save_profile",
           "save_profile_content",

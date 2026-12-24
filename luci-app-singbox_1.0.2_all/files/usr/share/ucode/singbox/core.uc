@@ -985,7 +985,7 @@ export function get_core_info() {
 	let ver = trim(util.exec_cmd('/usr/bin/sing-box version 2>/dev/null | head -n 1'));
 	let arch = trim(util.exec_cmd('uname -m'));
 	let os_ver = trim(util.exec_cmd('. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION"'));
-	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.1');
+	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.2');
 	let mem_raw = util.read_file('/proc/meminfo') || '';
 	let mem_total_mb = 0;
 	let mem_avail_mb = 0;
@@ -1073,7 +1073,7 @@ export function check_core_update() {
 	let latest_clean = replace(tag_name, /^v/, '');
 	let has_update = semver_gt(latest_clean, cur_clean);
 
-	let panel_cur = raw_info.app_version || '1.0.1';
+	let panel_cur = raw_info.app_version || '1.0.2';
 	let panel_api_url = 'https://api.github.com/repos/drostamani/Luci-app-Singbox/releases/latest';
 	let panel_rel = null;
 	if (st.running) {
@@ -1132,10 +1132,18 @@ export function get_upgrade_status() {
 export function upgrade_core(target_tag) {
 	let cur_st = get_upgrade_status();
 	if (cur_st.state === 'running') {
+		if (cur_st.kind === 'panel') {
+			return {
+				success: false,
+				busy: true,
+				error: 'A LuCI panel upgrade is currently running. Please wait for it to finish.'
+			};
+		}
 		return {
 			success: true,
 			started: true,
 			already_running: true,
+			kind: 'core',
 			version: cur_st.version || ''
 		};
 	}
@@ -1236,12 +1244,13 @@ export function upgrade_core(target_tag) {
 
 	util.write_json('/tmp/sb_upgrade_state.json', {
 		state: 'running',
+		kind: 'core',
 		step: 'downloading',
 		version: tag,
 		message: 'Downloading Sing-box ' + tag + ' (' + arch_suffix + ')...'
 	});
 
-	let write_state_sh = "write_state() { printf '{\"state\":\"%s\",\"step\":\"%s\",\"version\":\"%s\",\"success\":%s,\"new_version\":\"%s\",\"error\":\"%s\"}\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > /tmp/sb_upgrade_state.json.tmp && mv -f /tmp/sb_upgrade_state.json.tmp /tmp/sb_upgrade_state.json; }\n";
+	let write_state_sh = "write_state() { printf '{\"state\":\"%s\",\"kind\":\"core\",\"step\":\"%s\",\"version\":\"%s\",\"success\":%s,\"new_version\":\"%s\",\"error\":\"%s\"}\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > /tmp/sb_upgrade_state.json.tmp && mv -f /tmp/sb_upgrade_state.json.tmp /tmp/sb_upgrade_state.json; }\n";
 	let wan_dns = detect_wan_dns();
 	let script = "#!/bin/sh\n" +
 		"echo $$ > /tmp/sb_upgrade.pid\n" +
@@ -1347,6 +1356,170 @@ export function upgrade_core(target_tag) {
 	return {
 		success: true,
 		started: true,
+		kind: 'core',
+		version: tag
+	};
+};
+
+export function upgrade_panel(target_tag) {
+	let cur_st = get_upgrade_status();
+	if (cur_st.state === 'running') {
+		if (cur_st.kind === 'core') {
+			return {
+				success: false,
+				busy: true,
+				error: 'A Sing-box core upgrade is currently running. Please wait for it to finish.'
+			};
+		}
+		return {
+			success: true,
+			started: true,
+			already_running: true,
+			kind: 'panel',
+			version: cur_st.version || ''
+		};
+	}
+
+	let tag = trim('' + (target_tag || ''));
+	if (length(tag) > 0 && match(tag, /^v?[0-9]+\.[0-9]+\.[0-9]+([\-+.][A-Za-z0-9.]+)?$/)) {
+		if (substr(tag, 0, 1) !== 'v') tag = 'v' + tag;
+	} else {
+		let check = check_core_update();
+		if (!check.panel_latest_version || check.panel_latest_version === 'Unknown') {
+			return { success: false, error: check.error || 'Could not resolve latest panel release version from GitHub' };
+		}
+		tag = check.panel_latest_version;
+		if (substr(tag, 0, 1) !== 'v') tag = 'v' + tag;
+	}
+
+	let mixed_port = uci_get_port('main', 'mixed_port', '2080');
+	let st = get_service_status();
+	let rel_base = 'https://github.com/drostamani/Luci-app-Singbox/releases/download/' + tag;
+	let tar_url = rel_base + '/luci-app-singbox.tar.gz';
+	let sum_url = rel_base + '/SHA256SUMS';
+
+	util.write_json('/tmp/sb_upgrade_state.json', {
+		state: 'running',
+		kind: 'panel',
+		step: 'downloading',
+		version: tag,
+		message: 'Downloading LuCI Panel ' + tag + '...'
+	});
+
+	let write_state_sh = "write_state() { printf '{\"state\":\"%s\",\"kind\":\"panel\",\"step\":\"%s\",\"version\":\"%s\",\"success\":%s,\"new_version\":\"%s\",\"error\":\"%s\"}\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > /tmp/sb_upgrade_state.json.tmp && mv -f /tmp/sb_upgrade_state.json.tmp /tmp/sb_upgrade_state.json; }\n";
+	let wan_dns = detect_wan_dns();
+	let script = "#!/bin/sh\n" +
+		"echo $$ > /tmp/sb_upgrade.pid\n" +
+		"TAG='" + util.sh_escape(tag) + "'\n" +
+		"TAR_URL='" + util.sh_escape(tar_url) + "'\n" +
+		"SUM_URL='" + util.sh_escape(sum_url) + "'\n" +
+		"MPORT='" + util.sh_escape(mixed_port) + "'\n" +
+		"WAN_DNS='" + util.sh_escape(wan_dns) + "'\n" +
+		"CURL_BIN=$(command -v curl 2>/dev/null || echo /usr/bin/curl)\n" +
+		"run_with_timeout() {\n" +
+		"  local _tmo=\"$1\" _cpid _elapsed=0\n" +
+		"  shift\n" +
+		"  \"$@\" </dev/null >/dev/null 2>&1 &\n" +
+		"  _cpid=$!\n" +
+		"  while kill -0 \"$_cpid\" 2>/dev/null; do\n" +
+		"    if [ \"$_elapsed\" -ge \"$_tmo\" ]; then\n" +
+		"      kill -TERM \"$_cpid\" 2>/dev/null || true\n" +
+		"      sleep 1\n" +
+		"      kill -KILL \"$_cpid\" 2>/dev/null || true\n" +
+		"      wait \"$_cpid\" 2>/dev/null || true\n" +
+		"      return 124\n" +
+		"    fi\n" +
+		"    sleep 1\n" +
+		"    _elapsed=$((_elapsed + 1))\n" +
+		"  done\n" +
+		"  wait \"$_cpid\" 2>/dev/null || true\n" +
+		"  return 0\n" +
+		"}\n" +
+		"direct_dl() {\n" +
+		"  local u=\"$1\" dest=\"$2\" extra=\"$3\" h ip\n" +
+		"  h=$(printf '%s' \"$u\" | sed -E 's#^https?://([^/:]+).*#\\1#')\n" +
+		"  if [ -n \"$h\" ] && [ -n \"$WAN_DNS\" ]; then\n" +
+		"    ip=$(if command -v start-stop-daemon >/dev/null 2>&1 && id -u nobody >/dev/null 2>&1; then start-stop-daemon -S -q -c nobody -x /bin/sh -- -c \"nslookup '$h' '$WAN_DNS' 2>/dev/null\"; else nslookup \"$h\" \"$WAN_DNS\" 2>/dev/null; fi | awk '/^Address:[[:space:]]*[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$/{a=$2; if(a!=wd && a!~/^127\\./ && a!~/^198\\.1[89]\\./){print a; exit}}' wd=\"$WAN_DNS\")\n" +
+		"  fi\n" +
+		"  if command -v start-stop-daemon >/dev/null 2>&1 && id -u nobody >/dev/null 2>&1; then\n" +
+		"    if [ -n \"$ip\" ]; then\n" +
+		"      start-stop-daemon -S -q -c nobody -x \"$CURL_BIN\" -- $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' --resolve \"${h}:443:${ip}\" \"$u\" > \"${dest}.part\" && mv -f \"${dest}.part\" \"$dest\"\n" +
+		"    else\n" +
+		"      start-stop-daemon -S -q -c nobody -x \"$CURL_BIN\" -- $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' \"$u\" > \"${dest}.part\" && mv -f \"${dest}.part\" \"$dest\"\n" +
+		"    fi\n" +
+		"  else\n" +
+		"    if [ -n \"$ip\" ]; then\n" +
+		"      curl $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' --resolve \"${h}:443:${ip}\" -o \"$dest\" \"$u\"\n" +
+		"    else\n" +
+		"      curl $extra -f -s -L --connect-timeout 10 --max-time 120 --noproxy '*' -o \"$dest\" \"$u\"\n" +
+		"    fi\n" +
+		"  fi\n" +
+		"}\n" +
+		"dl_file() {\n" +
+		"  local u=\"$1\" dest=\"$2\"\n" +
+		(st.running ? "  if curl -f -s -L --connect-timeout 10 --max-time 120 -x \"socks5h://127.0.0.1:${MPORT}\" -o \"$dest\" \"$u\"; then [ -s \"$dest\" ] && return 0; fi\n" : "") +
+		"  if direct_dl \"$u\" \"$dest\" ''; then [ -s \"$dest\" ] && return 0; fi\n" +
+		"  if direct_dl \"$u\" \"$dest\" '-4'; then [ -s \"$dest\" ] && return 0; fi\n" +
+		"  return 1\n" +
+		"}\n" +
+		write_state_sh +
+		"rm -rf /tmp/sb_panel_upgrade && mkdir -p /tmp/sb_panel_upgrade\n" +
+		"if ! dl_file \"$TAR_URL\" /tmp/sb_panel_upgrade/luci-app-singbox.tar.gz || ! dl_file \"$SUM_URL\" /tmp/sb_panel_upgrade/SHA256SUMS; then\n" +
+		"  rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error download \"$TAG\" false '' 'Failed to download LuCI panel archive or SHA256SUMS from GitHub Releases'\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"write_state running verifying \"$TAG\" false '' ''\n" +
+		"EXPECTED_SHA256=$(awk '$2==\"luci-app-singbox.tar.gz\" || $2==\"*luci-app-singbox.tar.gz\" {print tolower($1); exit}' /tmp/sb_panel_upgrade/SHA256SUMS)\n" +
+		"ACTUAL_SHA256=$(sha256sum /tmp/sb_panel_upgrade/luci-app-singbox.tar.gz 2>/dev/null | awk '{print tolower($1)}')\n" +
+		"if [ -z \"$EXPECTED_SHA256\" ] || [ -z \"$ACTUAL_SHA256\" ] || [ \"$ACTUAL_SHA256\" != \"$EXPECTED_SHA256\" ]; then\n" +
+		"  rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error verify \"$TAG\" false '' 'Panel archive SHA256 verification failed'\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"if ! tar -tzf /tmp/sb_panel_upgrade/luci-app-singbox.tar.gz >/dev/null 2>&1 || ! tar -xzf /tmp/sb_panel_upgrade/luci-app-singbox.tar.gz -C /tmp/sb_panel_upgrade; then\n" +
+		"  rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error extract \"$TAG\" false '' 'Corrupt panel archive or insufficient /tmp space'\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"APP_DIR=$(find /tmp/sb_panel_upgrade -maxdepth 1 -type d -name 'luci-app-singbox_*_all' | head -n 1)\n" +
+		"if [ -z \"$APP_DIR\" ] || [ ! -f \"$APP_DIR/install.sh\" ]; then\n" +
+		"  rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error verify \"$TAG\" false '' 'Extracted panel archive is missing install.sh'\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"FREE_OVL_KB=$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')\n" +
+		"[ -z \"$FREE_OVL_KB\" ] && FREE_OVL_KB=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}')\n" +
+		"if [ -n \"$FREE_OVL_KB\" ] && [ \"$FREE_OVL_KB\" -gt 0 ] && [ \"$FREE_OVL_KB\" -lt 2048 ]; then\n" +
+		"  rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error space \"$TAG\" false '' 'Insufficient flash space for panel upgrade'\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"write_state running installing \"$TAG\" false '' ''\n" +
+		"if [ -x /etc/init.d/singbox ]; then\n" +
+		"  run_with_timeout 15 /etc/init.d/singbox stop || true\n" +
+		"fi\n" +
+		"killall sing-box >/dev/null 2>&1 || true\n" +
+		"rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache /var/run/singbox_ready.pid /var/run/singbox_start_ts 2>/dev/null || true\n" +
+		"if ! (cd \"$APP_DIR\" && SB_INAPP_UPGRADE=1 sh install.sh); then\n" +
+		"  [ \"$(uci -q get singbox.main.enabled 2>/dev/null)\" = \"1\" ] && /etc/init.d/singbox start >/dev/null 2>&1 || true\n" +
+		"  rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"  write_state error install \"$TAG\" false '' 'Panel install.sh failed; see /tmp/sb_upgrade.log'\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"NEW_VER=$(cat /usr/share/singbox/VERSION 2>/dev/null | tr -d '\\r\\n\" ')\n" +
+		"[ -n \"$NEW_VER\" ] && NEW_VER=\"v${NEW_VER}\" || NEW_VER=\"$TAG\"\n" +
+		"rm -rf /tmp/sb_panel_upgrade /tmp/sb_upgrade.pid\n" +
+		"write_state done finished \"$TAG\" true \"$NEW_VER\" ''\n" +
+		"(sleep 2; /etc/init.d/rpcd restart >/dev/null 2>&1 || /etc/init.d/rpcd reload >/dev/null 2>&1 || true; /etc/init.d/uhttpd restart >/dev/null 2>&1 || true) </dev/null >/dev/null 2>&1 &\n";
+
+	util.write_file('/tmp/sb_do_panel_upgrade.sh', script);
+	util.exec_cmd('chmod 755 /tmp/sb_do_panel_upgrade.sh; (sh /tmp/sb_do_panel_upgrade.sh >/tmp/sb_upgrade.log 2>&1 </dev/null &)');
+
+	return {
+		success: true,
+		started: true,
+		kind: 'panel',
 		version: tag
 	};
 };

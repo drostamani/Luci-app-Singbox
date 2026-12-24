@@ -321,9 +321,119 @@ return view.extend({
 			cacheResultBox
 		]);
 
-		// 4. Hardware Stats & Sing-box Binary Updater (Sub-tab 2)
+		// 4. Hardware Stats & Sing-box Binary / Panel Updater (Sub-tab 2)
 		const coreVersionText = E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' }, inf.core_version || '-');
+		const appVersionText = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.2');
 		const updateResultContainer = E('div', { style: 'margin-top: 15px;' });
+
+		function runUpgradeFlow(kind, targetTag) {
+			const isPanel = (kind === 'panel');
+			const modalTitle = isPanel ? _('Updating LuCI Panel...') : _('Upgrading Sing-box Core...');
+			const statusLine = E('p', { class: 'spinning' }, (isPanel ? _('Starting panel update to ') : _('Starting upgrade to ')) + targetTag + '...');
+			ui.showModal(modalTitle, [statusLine]);
+
+			function finishUpgrade(finalMsg) {
+				ui.hideModal();
+				if (isPanel) {
+					ui.addNotification(null, E('p', {}, _('LuCI Panel updated successfully to: ') + finalMsg + ' — ' + _('Reloading page...')), 'info');
+					appVersionText.textContent = String(finalMsg).replace(/^v/, '');
+					updateResultContainer.innerHTML = '';
+					updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; color: #10b981; margin-top: 15px;' }, [
+						E('h4', { style: 'margin: 0;' }, '✓ ' + _('LuCI Panel updated to ') + finalMsg),
+						E('p', { class: 'sb-muted', style: 'margin: 6px 0 0 0;' }, _('Reloading LuCI interface...'))
+					]));
+					window.setTimeout(function() { window.location.reload(); }, 2500);
+				} else {
+					ui.addNotification(null, E('p', {}, _('Core upgraded successfully to: ') + finalMsg), 'info');
+					sb.getCoreInfo().then(function(freshInf) {
+						if (freshInf && freshInf.core_version) {
+							coreVersionText.textContent = freshInf.core_version;
+						}
+					}).catch(function() {});
+					updateResultContainer.innerHTML = '';
+					updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; color: #10b981; margin-top: 15px;' }, [
+						E('h4', { style: 'margin: 0;' }, '✓ ' + _('Sing-box core updated to ') + finalMsg)
+					]));
+				}
+			}
+
+			let pollCount = 0;
+			let errCount = 0;
+			let idleCount = 0;
+			let sawInstalling = false;
+			const MAX_POLLS = 100;
+			const MAX_ERRORS = 6;
+			const MAX_IDLE = 4;
+
+			function pollUpgradeProgress() {
+				if (pollCount >= MAX_POLLS) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', {}, _('Upgrade status polling timed out. Check router logs or refresh the page.')));
+					return;
+				}
+				pollCount++;
+				window.setTimeout(function() {
+					sb.getUpgradeStatus().then(function(st) {
+						errCount = 0;
+						if (st && st.state === 'running') {
+							idleCount = 0;
+							if (st.step === 'installing') sawInstalling = true;
+							const stepMap = isPanel ? {
+								downloading: _('Downloading LuCI panel archive & SHA256SUMS (proxy / direct fallback)...'),
+								verifying: _('Verifying SHA256 checksum & extracting package...'),
+								installing: _('Installing new panel files while preserving your config...')
+							} : {
+								downloading: _('Downloading binary archive (using active proxy / mirror fallback)...'),
+								verifying: _('Extracting archive & verifying config compatibility...'),
+								restarting: _('Swapping binary & restarting Sing-box service...')
+							};
+							statusLine.textContent = stepMap[st.step] || _('Upgrading in background...');
+							pollUpgradeProgress();
+						} else if (st && st.state === 'done' && st.success) {
+							finishUpgrade(st.new_version || targetTag);
+						} else if (st && st.state === 'error') {
+							ui.hideModal();
+							ui.addNotification(null, E('p', {}, st.error || _('Upgrade failed.')));
+						} else {
+							idleCount++;
+							if (idleCount >= MAX_IDLE) {
+								ui.hideModal();
+								ui.addNotification(null, E('p', {}, _('Upgrade worker did not report progress. Check router logs.')));
+								return;
+							}
+							pollUpgradeProgress();
+						}
+					}).catch(function(err) {
+						errCount++;
+						if (isPanel && sawInstalling && errCount >= 3) {
+							finishUpgrade(targetTag);
+							return;
+						}
+						if (errCount >= MAX_ERRORS) {
+							ui.hideModal();
+							ui.addNotification(null, E('p', {}, _('Lost connection while checking upgrade status: ') + (err && err.message ? err.message : err)));
+							return;
+						}
+						pollUpgradeProgress();
+					});
+				}, 1500);
+			}
+
+			const startPromise = isPanel ? sb.upgradePanel(targetTag) : sb.upgradeCore(targetTag);
+			startPromise.then(function(upRes) {
+				if (upRes && upRes.started) {
+					pollUpgradeProgress();
+				} else if (upRes && upRes.success) {
+					finishUpgrade(upRes.new_version || targetTag);
+				} else {
+					ui.hideModal();
+					ui.addNotification(null, E('p', {}, (upRes && upRes.error) ? upRes.error : _('Upgrade failed.')));
+				}
+			}).catch(function(err) {
+				ui.hideModal();
+				ui.addNotification(null, E('p', {}, err.message || err));
+			});
+		}
 
 		const checkBtn = E('button', {
 			class: 'sb-power-btn sb-power-start',
@@ -346,91 +456,11 @@ return view.extend({
 
 					if (res.has_update) {
 						const upgradeBtn = E('button', {
+							type: 'button',
 							class: 'sb-touch-btn sb-touch-btn-primary',
 							style: 'min-height: 48px; font-size: 15px; margin-top: 12px;',
 							click: function() {
-								const statusLine = E('p', { class: 'spinning' }, _('Starting upgrade to ') + res.latest_version + '...');
-								ui.showModal(_('Upgrading Sing-box Core...'), [statusLine]);
-
-								function finishUpgrade(finalMsg) {
-									ui.hideModal();
-									ui.addNotification(null, E('p', {}, _('Core upgraded successfully to: ') + finalMsg), 'info');
-									sb.getCoreInfo().then(function(freshInf) {
-										if (freshInf && freshInf.core_version) {
-											coreVersionText.textContent = freshInf.core_version;
-										}
-									}).catch(function() {});
-									updateResultContainer.innerHTML = '';
-									updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; color: #10b981; margin-top: 15px;' }, [
-										E('h4', { style: 'margin: 0;' }, '✓ ' + _('Sing-box core updated to ') + finalMsg)
-									]));
-								}
-
-								let pollCount = 0;
-								let errCount = 0;
-								let idleCount = 0;
-								const MAX_POLLS = 80;
-								const MAX_ERRORS = 6;
-								const MAX_IDLE = 4;
-
-								function pollUpgradeProgress() {
-									if (pollCount >= MAX_POLLS) {
-										ui.hideModal();
-										ui.addNotification(null, E('p', {}, _('Upgrade status polling timed out. Check router logs or refresh the page.')));
-										return;
-									}
-									pollCount++;
-									window.setTimeout(function() {
-										sb.getUpgradeStatus().then(function(st) {
-											errCount = 0;
-											if (st && st.state === 'running') {
-												idleCount = 0;
-												const stepMap = {
-													downloading: _('Downloading binary archive (using active proxy / mirror fallback)...'),
-													verifying: _('Extracting archive & verifying config compatibility...'),
-													restarting: _('Swapping binary & restarting Sing-box service...')
-												};
-												statusLine.textContent = stepMap[st.step] || _('Upgrading in background...');
-												pollUpgradeProgress();
-											} else if (st && st.state === 'done' && st.success) {
-												finishUpgrade(st.new_version || res.latest_version);
-											} else if (st && st.state === 'error') {
-												ui.hideModal();
-												ui.addNotification(null, E('p', {}, st.error || _('Upgrade failed.')));
-											} else {
-												idleCount++;
-												if (idleCount >= MAX_IDLE) {
-													ui.hideModal();
-													ui.addNotification(null, E('p', {}, _('Upgrade worker did not report progress. Check router logs.')));
-													return;
-												}
-												pollUpgradeProgress();
-											}
-										}).catch(function(err) {
-											errCount++;
-											if (errCount >= MAX_ERRORS) {
-												ui.hideModal();
-												ui.addNotification(null, E('p', {}, _('Lost connection while checking upgrade status: ') + (err && err.message ? err.message : err)));
-												return;
-											}
-											pollUpgradeProgress();
-										});
-									}, 1500);
-								}
-
-								sb.upgradeCore(res.latest_version).then(function(upRes) {
-									if (upRes && upRes.started) {
-										pollUpgradeProgress();
-									} else if (upRes && upRes.success) {
-										finishUpgrade(upRes.new_version || res.latest_version);
-									} else {
-										ui.hideModal();
-										ui.addNotification(null, E('p', {}, (upRes && upRes.error) ? upRes.error : _('Upgrade failed.')));
-									}
-								}).catch(function(err) {
-									ui.hideModal();
-									ui.addNotification(null, E('p', {}, err.message || err));
-								});
+								runUpgradeFlow('core', res.latest_version);
 							}
 						}, [
 							E('span', { style: 'margin-right: 6px;' }, '🚀'),
@@ -451,16 +481,31 @@ return view.extend({
 
 					if (res.panel_latest_version && res.panel_latest_version !== 'Unknown') {
 						if (res.panel_has_update) {
+							const panelUpgradeBtn = E('button', {
+								type: 'button',
+								class: 'sb-touch-btn sb-touch-btn-primary',
+								style: 'min-height: 46px; font-size: 14px;',
+								click: function() {
+									runUpgradeFlow('panel', res.panel_latest_version);
+								}
+							}, [
+								E('span', { style: 'margin-right: 6px;' }, '🚀'),
+								_('Update Panel to ') + res.panel_latest_version
+							]);
+
 							updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #f59e0b; margin-top: 12px;' }, [
 								E('h4', { style: 'margin: 0; color: #f59e0b;' }, '🔔 ' + _('LuCI Panel Update Available: ') + res.panel_latest_version),
-								E('p', { class: 'sb-muted', style: 'margin: 6px 0;' }, _('Installed: ') + (res.panel_current_version || '-') + '  ➔  ' + _('Latest: ') + res.panel_latest_version),
-								E('a', {
-									href: res.panel_url || 'https://github.com/drostamani/Luci-app-Singbox/releases',
-									target: '_blank',
-									rel: 'noopener noreferrer',
-									class: 'sb-touch-btn sb-touch-btn-primary',
-									style: 'min-height: 40px; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center;'
-								}, '↗ ' + _('View Panel Release'))
+								E('p', { class: 'sb-muted', style: 'margin: 6px 0 12px 0;' }, _('Installed: ') + (res.panel_current_version || '-') + '  ➔  ' + _('Latest: ') + res.panel_latest_version),
+								E('div', { style: 'display: flex; flex-wrap: wrap; gap: 10px; align-items: center;' }, [
+									panelUpgradeBtn,
+									E('a', {
+										href: res.panel_url || 'https://github.com/drostamani/Luci-app-Singbox/releases',
+										target: '_blank',
+										rel: 'noopener noreferrer',
+										class: 'sb-touch-btn',
+										style: 'min-height: 46px; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center;'
+									}, '↗ ' + _('Release Notes'))
+								])
 							]));
 						} else {
 							updateResultContainer.appendChild(E('div', { class: 'sb-hero-card', style: 'border-left: 4px solid #10b981; margin-top: 12px;' }, [
@@ -488,7 +533,7 @@ return view.extend({
 		const hardwareGrid = E('div', { class: 'sb-stats-grid', style: 'margin-top: 0; margin-bottom: 16px;' }, [
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('LuCI App Version')),
-				E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.1')
+				appVersionText
 			]),
 			E('div', { class: 'sb-stat-pill' }, [
 				E('span', { class: 'sb-stat-label' }, _('CPU Architecture')),

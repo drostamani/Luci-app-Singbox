@@ -84,7 +84,7 @@ spawn_ready_hook() {
 	local old_pid
 	old_pid="$(cat "$pidfile" 2>/dev/null || true)"
 	if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
-		kill -TERM -- "-$old_pid" 2>/dev/null || kill "$old_pid" 2>/dev/null || true
+		kill "$old_pid" 2>/dev/null || true
 	fi
 	rm -f "$pidfile"
 
@@ -224,7 +224,7 @@ stop_service() {
 	local old_pid
 	old_pid="$(cat /var/run/singbox_ready.pid 2>/dev/null || true)"
 	if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
-		kill -TERM -- "-$old_pid" 2>/dev/null || kill "$old_pid" 2>/dev/null || true
+		kill "$old_pid" 2>/dev/null || true
 	fi
 	rm -f /var/run/singbox_ready.pid /var/run/singbox_start_ts
 	cleanup_dnsmasq

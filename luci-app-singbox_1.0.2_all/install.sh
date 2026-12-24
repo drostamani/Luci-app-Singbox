@@ -60,8 +60,12 @@ if command -v fw4 >/dev/null 2>&1; then
 else
 	/etc/init.d/firewall reload || true
 fi
-/etc/init.d/rpcd restart || /etc/init.d/rpcd reload || true
-/etc/init.d/uhttpd restart || true
+if [ "${SB_INAPP_UPGRADE:-0}" != "1" ]; then
+	/etc/init.d/rpcd restart || /etc/init.d/rpcd reload || true
+	/etc/init.d/uhttpd restart || true
+else
+	echo "==> In-app upgrade: deferring rpcd/uhttpd reload until completion status is reported."
+fi
 if [ -z "$(uci -q get singbox.main.disable_fakeip)" ]; then
 	uci -q set singbox.main.disable_fakeip='1' && uci commit singbox || true
 	/etc/init.d/singbox stop >/dev/null 2>&1 || true

@@ -152,6 +152,13 @@ const callUpgradeCore = rpc.declare({
 	expect: {}
 });
 
+const callUpgradePanel = rpc.declare({
+	object: 'luci.sbclient',
+	method: 'upgrade_panel',
+	params: ['target_tag'],
+	expect: {}
+});
+
 const callGetUpgradeStatus = rpc.declare({
 	object: 'luci.sbclient',
 	method: 'get_upgrade_status',
@@ -289,6 +296,7 @@ return baseclass.extend({
 	getCoreInfo: callGetCoreInfo,
 	checkCoreUpdate: callCheckCoreUpdate,
 	upgradeCore: callUpgradeCore,
+	upgradePanel: callUpgradePanel,
 	getUpgradeStatus: callGetUpgradeStatus,
 	clearCache: callClearCache,
 	testNat: callTestNat,

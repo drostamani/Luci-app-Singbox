@@ -76,6 +76,12 @@ return {
 				return rpc.handle_rpc('upgrade_core', req.args);
 			}
 		},
+		upgrade_panel: {
+			args: { target_tag: 'string' },
+			call: function(req) {
+				return rpc.handle_rpc('upgrade_panel', req.args);
+			}
+		},
 		get_upgrade_status: {
 			call: function(req) {
 				return rpc.handle_rpc('get_upgrade_status', req.args);
