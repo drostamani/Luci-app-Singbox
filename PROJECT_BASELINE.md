@@ -1,16 +1,16 @@
-# Luci-app-Singbox `v1.0.3` Golden Baseline
+# Luci-app-Singbox `v1.0.4` Golden Baseline
 
-> **Single Source of Truth:** Released **`v1.0.3`** (previous `v1.0.2` at `937cd31`, `v1.0.1` at `5d4e413`, and `v1.0.0` at `a59206622edb83ff7e7cd9af9d078e7abe039061` remain immutable). Do not rewrite stable baseline logic without explicit request.
+> **Single Source of Truth:** Released **`v1.0.4`** (previous `v1.0.3` at `9616c96`, `v1.0.2` at `937cd31`, `v1.0.1` at `5d4e413`, and `v1.0.0` at `a59206622edb83ff7e7cd9af9d078e7abe039061` remain immutable). Do not rewrite stable baseline logic without explicit request.
 
-## 1. Release Identity (`v1.0.3`)
+## 1. Release Identity (`v1.0.4`)
 - **Repo / Branch:** `https://github.com/drostamani/Luci-app-Singbox.git` | `main`
-- **Release Tag:** `v1.0.3` (annotated, pushed); previous `v1.0.2` (`937cd31`), `v1.0.1` (`5d4e413`), `v1.0.0` (`478e177` -> `a592066`, pushed & immutable); local `v1-stable-baseline` (router-verified `192.168.100.40`, local-only)
-- **Version:** `1.0.3` synced in `VERSION`, `luci-app-singbox_1.0.3_all/VERSION`, `files/usr/share/singbox/VERSION`, `Makefile`, `install.sh`, `core.uc`, `update.js`, `build_apk.sh`
+- **Release Tag:** `v1.0.4` (annotated, pushed); previous `v1.0.3` (`9616c96`), `v1.0.2` (`937cd31`), `v1.0.1` (`5d4e413`), `v1.0.0` (`478e177` -> `a592066`, pushed & immutable); local `v1-stable-baseline` (router-verified `192.168.100.40`, local-only)
+- **Version:** `1.0.4` synced in `VERSION`, `luci-app-singbox_1.0.4_all/VERSION`, `files/usr/share/singbox/VERSION`, `Makefile`, `install.sh`, `core.uc`, `update.js`, `build_apk.sh`
 - **Platform / Core:** OpenWrt `fw4`/`nftables` (`apk` on `25.12+` & `opkg` on `fw4`-based releases; `ucode`, `procd`). Sing-box latest auto-resolved (`1.14.8` fallback SHA256 map; feed min `1.14.0`; automatic `sing-box-tiny` fallback on low storage `15MB..MIN_ERR_MB`).
 
 ## 2. Package Layout & Router Rootfs (33 Tracked Files)
 - **Root:** `install.sh`, `build_apk.sh`, `Makefile`, `VERSION`, `README.md`, `.gitignore`, `.github/workflows/build-packages.yml`
-- **`luci-app-singbox_1.0.3_all/`:** `install.sh`, `VERSION`, `files/`:
+- **`luci-app-singbox_1.0.4_all/`:** `install.sh`, `VERSION`, `files/`:
   - `/etc/config/singbox` (`conffile`; defaults: `enabled=0`, `mode=tproxy`, `tproxy_port=1536`, `mixed_port=2080`, `clash_api_port=9090`, `current_node=auto`, `bypass_iran=1`, `block_ads=1`, `log_enabled=1`, `log_level=warn`, `remote_dns=https://1.1.1.1/dns-query`, `direct_dns=local`, `dns_strategy=prefer_ipv4`, `dns_hijack=1`, `ipv6_proxy=0`, `disable_fakeip=1`, `auto_update=0`, `auto_update_interval=12`)
   - `/etc/init.d/singbox` (`START=99`, `STOP=10`, `USE_PROCD=1`, `ready_hook`), `/etc/hotplug.d/iface/30-singbox`, `/etc/sysctl.d/99-singbox.conf`, `/etc/uci-defaults/99_singbox`
   - `/usr/bin/singbox-ctl` (`ucode` CLI), `/usr/share/singbox/{firewall.include,VERSION}`
@@ -53,4 +53,4 @@
 
 ## 5. Verification
 - `node .agents/skills/luci-singbox-test/scripts/validate.js`
-- `sh -n install.sh build_apk.sh luci-app-singbox_1.0.3_all/install.sh luci-app-singbox_1.0.3_all/files/etc/init.d/singbox luci-app-singbox_1.0.3_all/files/etc/hotplug.d/iface/30-singbox luci-app-singbox_1.0.3_all/files/etc/uci-defaults/99_singbox luci-app-singbox_1.0.3_all/files/usr/share/singbox/firewall.include`
+- `sh -n install.sh build_apk.sh luci-app-singbox_1.0.4_all/install.sh luci-app-singbox_1.0.4_all/files/etc/init.d/singbox luci-app-singbox_1.0.4_all/files/etc/hotplug.d/iface/30-singbox luci-app-singbox_1.0.4_all/files/etc/uci-defaults/99_singbox luci-app-singbox_1.0.4_all/files/usr/share/singbox/firewall.include`

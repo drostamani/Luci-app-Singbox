@@ -84,7 +84,7 @@ export function ends_with(str, suffix) {
 export function url_decode(s) {
 	if (!s) return '';
 	return replace(s, /%([0-9a-fA-F]{2})/g, (match, hex_str) => {
-		return chr(hexdec(hex_str));
+		return hexdec(hex_str);
 	});
 };
 

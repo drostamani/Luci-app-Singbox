@@ -44,9 +44,9 @@ export function parse_hy2_mbps(raw_val) {
 		}
 		return v > 0 ? v : 0;
 	}
-	let s = trim(lc('' + raw_val));
+	let s = trim(replace(lc('' + raw_val), /\+/g, ' '));
 	if (length(s) === 0) return 0;
-	let m = match(s, /^([0-9]+(?:\.[0-9]+)?)\s*([a-z\/]*)$/);
+	let m = match(s, /^([0-9]+(\.[0-9]+)?)\s*([a-z\/]*)$/);
 	if (!m || !m[1]) return 0;
 
 	let num_parts = split(m[1], '.');
@@ -60,7 +60,7 @@ export function parse_hy2_mbps(raw_val) {
 		for (let i = 0; i < length(f_cut); i++) frac_div = frac_div * 10;
 	}
 
-	let unit = m[2] || '';
+	let unit = m[3] || '';
 	if (unit === '' || unit === 'm' || unit === 'mb' || unit === 'mbps' || unit === 'mbit' || unit === 'mbits' || unit === 'mb/s' || unit === 'mbit/s') {
 		let mbps = whole;
 		if (frac_div > 1 && (frac_num * 2) >= frac_div) mbps = mbps + 1;
