@@ -151,9 +151,8 @@ export function generate_config(opts) {
 					delete ob.tls.record_fragment;
 					delete ob.tls.fragment_fallback_delay;
 				}
-				if (ob.up_mbps !== null && ob.up_mbps <= 0) delete ob.up_mbps;
-				if (ob.down_mbps !== null && ob.down_mbps <= 0) delete ob.down_mbps;
 				if (ob.type === 'hysteria2') {
+					parser.sanitize_hy2_bandwidth(ob);
 					let sp = parser.normalize_hy2_server_ports(ob.server_ports, ob.server_port);
 					let is_multi = false;
 					if (length(sp) > 1) is_multi = true;

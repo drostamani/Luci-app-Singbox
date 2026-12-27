@@ -33,6 +33,87 @@ export function normalize_hy2_server_ports(raw_ports, fallback_port) {
 	return res;
 };
 
+export function parse_hy2_mbps(raw_val) {
+	if (raw_val === null || raw_val === false || raw_val === true) return 0;
+	let t = type(raw_val);
+	if (t === 'int' || t === 'double') {
+		let v = int(raw_val);
+		if (t === 'double') {
+			let rem = raw_val - v;
+			if (rem >= 0.5) v = v + 1;
+		}
+		return v > 0 ? v : 0;
+	}
+	let s = trim(lc('' + raw_val));
+	if (length(s) === 0) return 0;
+	let m = match(s, /^([0-9]+(?:\.[0-9]+)?)\s*([a-z\/]*)$/);
+	if (!m || !m[1]) return 0;
+
+	let num_parts = split(m[1], '.');
+	let whole = int(num_parts[0] || '0');
+	let frac_str = num_parts[1] || '';
+	let frac_num = 0;
+	let frac_div = 1;
+	if (length(frac_str) > 0) {
+		let f_cut = length(frac_str) > 4 ? substr(frac_str, 0, 4) : frac_str;
+		frac_num = int(f_cut);
+		for (let i = 0; i < length(f_cut); i++) frac_div = frac_div * 10;
+	}
+
+	let unit = m[2] || '';
+	if (unit === '' || unit === 'm' || unit === 'mb' || unit === 'mbps' || unit === 'mbit' || unit === 'mbits' || unit === 'mb/s' || unit === 'mbit/s') {
+		let mbps = whole;
+		if (frac_div > 1 && (frac_num * 2) >= frac_div) mbps = mbps + 1;
+		return mbps > 0 ? mbps : 0;
+	}
+	if (unit === 'g' || unit === 'gb' || unit === 'gbps' || unit === 'gbit' || unit === 'gbits' || unit === 'gb/s' || unit === 'gbit/s') {
+		let mbps = whole * 1000 + int((frac_num * 1000 + int(frac_div / 2)) / frac_div);
+		return mbps > 0 ? mbps : 0;
+	}
+	if (unit === 't' || unit === 'tb' || unit === 'tbps' || unit === 'tbit' || unit === 'tbits' || unit === 'tb/s' || unit === 'tbit/s') {
+		let mbps = whole * 1000000 + int((frac_num * 1000000 + int(frac_div / 2)) / frac_div);
+		return mbps > 0 ? mbps : 0;
+	}
+	if (unit === 'k' || unit === 'kb' || unit === 'kbps' || unit === 'kbit' || unit === 'kbits' || unit === 'kb/s' || unit === 'kbit/s') {
+		let mbps = int((whole + 500) / 1000);
+		return mbps > 0 ? mbps : 0;
+	}
+	if (unit === 'b' || unit === 'bps' || unit === 'bit' || unit === 'bits' || unit === 'b/s' || unit === 'bit/s') {
+		let mbps = int((whole + 500000) / 1000000);
+		return mbps > 0 ? mbps : 0;
+	}
+	return 0;
+};
+
+function get_hy2_param_ci(obj, names) {
+	if (type(obj) !== 'object') return null;
+	for (let name in names) {
+		if (obj[name] !== null && obj[name] !== '') return obj[name];
+	}
+	for (let k in keys(obj)) {
+		let lk = lc(k);
+		for (let name in names) {
+			if (lk === name && obj[k] !== null && obj[k] !== '') return obj[k];
+		}
+	}
+	return null;
+};
+
+export function sanitize_hy2_bandwidth(ob, src) {
+	if (type(ob) !== 'object') return;
+	let source = (type(src) === 'object') ? src : ob;
+	let up_v = parse_hy2_mbps(get_hy2_param_ci(source, ['up_mbps', 'upmbps', 'up']));
+	let down_v = parse_hy2_mbps(get_hy2_param_ci(source, ['down_mbps', 'downmbps', 'down']));
+	if (up_v > 0) ob.up_mbps = up_v;
+	else delete ob.up_mbps;
+	if (down_v > 0) ob.down_mbps = down_v;
+	else delete ob.down_mbps;
+	delete ob.upmbps;
+	delete ob.downmbps;
+	delete ob.up;
+	delete ob.down;
+};
+
 export function resolve_memory_profile(mem_total_mb) {
 	let mem_mb = int(mem_total_mb || 0);
 	if (mem_mb <= 0) {
@@ -360,6 +441,8 @@ export function parse_hysteria2_link(link) {
 			password: params['obfs-password'] || ''
 		};
 	}
+
+	sanitize_hy2_bandwidth(outbound, params);
 
 	return outbound;
 };
@@ -732,6 +815,7 @@ function clash_proxy_to_outbound(p) {
 			let sp = normalize_hy2_server_ports(p.ports, port);
 			if (length(sp) > 0) ob.server_ports = sp;
 		}
+		sanitize_hy2_bandwidth(ob, p);
 		return ob;
 	}
 
@@ -1443,9 +1527,8 @@ export function adapt_full_profile(profile, opts) {
 							delete ob.tls.record_fragment;
 							delete ob.tls.fragment_fallback_delay;
 						}
-						if (ob.up_mbps !== null && ob.up_mbps <= 0) delete ob.up_mbps;
-						if (ob.down_mbps !== null && ob.down_mbps <= 0) delete ob.down_mbps;
 						if (ob.type === 'hysteria2') {
+							sanitize_hy2_bandwidth(ob);
 							let sp = normalize_hy2_server_ports(ob.server_ports, ob.server_port);
 							let is_multi = false;
 							if (length(sp) > 1) is_multi = true;
