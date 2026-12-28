@@ -1,17 +1,17 @@
-# Luci-app-Singbox `v1.0.4` Golden Baseline
+# Luci-app-Singbox `v1.0.5` Golden Baseline
 
-> **Single Source of Truth:** Released **`v1.0.4`** (previous `v1.0.3` at `9616c96`, `v1.0.2` at `937cd31`, `v1.0.1` at `5d4e413`, and `v1.0.0` at `a59206622edb83ff7e7cd9af9d078e7abe039061` remain immutable). Do not rewrite stable baseline logic without explicit request.
+> **Single Source of Truth:** Released **`v1.0.5`** (previous `v1.0.4` at `012f50a`, `v1.0.3` at `9616c96`, `v1.0.2` at `937cd31`, `v1.0.1` at `5d4e413`, and `v1.0.0` at `a59206622edb83ff7e7cd9af9d078e7abe039061` remain immutable). Do not rewrite stable baseline logic without explicit request.
 
-## 1. Release Identity (`v1.0.4`)
+## 1. Release Identity (`v1.0.5`)
 - **Repo / Branch:** `https://github.com/drostamani/Luci-app-Singbox.git` | `main`
-- **Release Tag:** `v1.0.4` (annotated, pushed); previous `v1.0.3` (`9616c96`), `v1.0.2` (`937cd31`), `v1.0.1` (`5d4e413`), `v1.0.0` (`478e177` -> `a592066`, pushed & immutable); local `v1-stable-baseline` (router-verified `192.168.100.40`, local-only)
-- **Version:** `1.0.4` synced in `VERSION`, `luci-app-singbox_1.0.4_all/VERSION`, `files/usr/share/singbox/VERSION`, `Makefile`, `install.sh`, `core.uc`, `update.js`, `build_apk.sh`
+- **Release Tag:** `v1.0.5` (annotated, pushed); previous `v1.0.4` (`012f50a`), `v1.0.3` (`9616c96`), `v1.0.2` (`937cd31`), `v1.0.1` (`5d4e413`), `v1.0.0` (`478e177` -> `a592066`, pushed & immutable); local `v1-stable-baseline` (router-verified `192.168.100.40`, local-only)
+- **Version:** `1.0.5` synced in `VERSION`, `luci-app-singbox_1.0.5_all/VERSION`, `files/usr/share/singbox/VERSION`, `Makefile`, `install.sh`, `core.uc`, `update.js`, `build_apk.sh`
 - **Platform / Core:** OpenWrt `fw4`/`nftables` (`apk` on `25.12+` & `opkg` on `fw4`-based releases; `ucode`, `procd`). Sing-box latest auto-resolved (`1.14.8` fallback SHA256 map; feed min `1.14.0`; automatic `sing-box-tiny` fallback on low storage `15MB..MIN_ERR_MB`).
 
 ## 2. Package Layout & Router Rootfs (33 Tracked Files)
 - **Root:** `install.sh`, `build_apk.sh`, `Makefile`, `VERSION`, `README.md`, `.gitignore`, `.github/workflows/build-packages.yml`
-- **`luci-app-singbox_1.0.4_all/`:** `install.sh`, `VERSION`, `files/`:
-  - `/etc/config/singbox` (`conffile`; defaults: `enabled=0`, `mode=tproxy`, `tproxy_port=1536`, `mixed_port=2080`, `clash_api_port=9090`, `current_node=auto`, `bypass_iran=1`, `block_ads=1`, `log_enabled=1`, `log_level=warn`, `remote_dns=https://1.1.1.1/dns-query`, `direct_dns=local`, `dns_strategy=prefer_ipv4`, `dns_hijack=1`, `ipv6_proxy=0`, `disable_fakeip=1`, `auto_update=0`, `auto_update_interval=12`)
+- **`luci-app-singbox_1.0.5_all/`:** `install.sh`, `VERSION`, `files/`:
+  - `/etc/config/singbox` (`conffile`; defaults: `enabled=0`, `mode=tproxy`, `tproxy_port=1536`, `mixed_port=2080`, `mixed_lan_access=1`, `clash_api_port=9090`, `current_node=auto`, `bypass_iran=1`, `block_ads=1`, `log_enabled=1`, `log_level=warn`, `remote_dns=https://1.1.1.1/dns-query`, `direct_dns=local`, `dns_strategy=prefer_ipv4`, `dns_hijack=1`, `ipv6_proxy=0`, `disable_fakeip=1`, `auto_update=0`, `auto_update_interval=12`)
   - `/etc/init.d/singbox` (`START=99`, `STOP=10`, `USE_PROCD=1`, `ready_hook`), `/etc/hotplug.d/iface/30-singbox`, `/etc/sysctl.d/99-singbox.conf`, `/etc/uci-defaults/99_singbox`
   - `/usr/bin/singbox-ctl` (`ucode` CLI), `/usr/share/singbox/{firewall.include,VERSION}`
   - `/usr/share/luci/menu.d/luci-app-singbox.json`, `/usr/share/rpcd/acl.d/luci-app-singbox.json`, `/usr/share/rpcd/ucode/luci.sbclient`
@@ -29,7 +29,7 @@
 ### B. Service, Core & Profiles (`init.d/singbox`, `core.uc`, `gen.uc`, `parser.uc`, `util.uc`, `rpc.uc`)
 - **ProCD Init:** Runs `singbox-ctl gen` + `sing-box check -c /tmp/singbox/config.json`, `nofile="1048576 1048576"`, `fq` qdisc, 7-tier `GOMEMLIMIT`/`GOGC` (`28MiB/50` to `512MiB/100`), auto-VM `QUIC_GO_DISABLE_GSO=true` (`quic_disable_gso` `auto|1|0`), `respawn 3600 5 0`.
 - **Readiness Hook:** Waits for `:6450` + TPROXY TCP/UDP (or `tun0`); skips `output-start` and `dnsmasq` hijack on timeout to avoid blackholes. Dnsmasq drop-in sets `no-resolv`, `server=127.0.0.1#6450`, `clear-on-reload`, `no-negcache`.
-- **RPCD & ACL:** 33 `luci.sbclient` methods (`10` read / `23` write; includes `upgrade_panel`; probes `get_egress_info`, `test_latency`, `test_nat`, `test_dns`, `run_speed_test`, `check_core_update` in `write.ubus`; `read.uci: ["singbox"]`, no `write.uci`). Legacy `luci.sbclient.json` removed.
+- **RPCD & ACL:** 38 `luci.sbclient` methods (`12` read / `26` write; includes `upgrade_panel`, `get_proxy_settings`, `save_proxy_settings`, `get_lan_devices`, `save_device_policy`, `delete_device_policy`; probes `get_egress_info`, `test_latency`, `test_nat`, `test_dns`, `run_speed_test`, `check_core_update` in `write.ubus`; `read.uci: ["singbox"]`, no `write.uci`). Legacy `luci.sbclient.json` removed.
 - **Core Integrity:** Atomic `util.write_file()`, `util.file_sig()`, `is_safe_id/port/host/host_port()` + `sh_escape()`, cached `detect_core_capabilities()` (`with_clash_api`/`clash_api_enabled`, `core_variant`: `full`/`tiny`) gated into `gen.uc`/`parser.uc`, unified `get_clash_runtime_meta()` (secret + selector from `/tmp/singbox/config.json`), `get_service_status()` (single-expr `jsonfilter` for OpenWrt 25.12 + ucode `json()` parse, `stats_source`, `/proc/<pid>/status` `VmRSS` fallback, `active_node` fallback), dual `check_core_update()` (`semver_gt()`, core + `drostamani/Luci-app-Singbox` panel release), default `mode='tproxy'`, `apply_config_and_restart()` rollback on failed check/start, `delete_profile` cleanup of `<id>.raw`/stale `profile_raw.json`.
 - **`upgrade_core` & `upgrade_panel`:** Shared `/tmp/sb_upgrade_state.json` + `/tmp/sb_upgrade.pid` lock (`kind`: `core`/`panel`) prevents concurrent upgrade conflicts. `upgrade_core` does GitHub SHA256 verify (`digest`, `checksums.txt`, `.sha256`), `NEW_BIN check -c /tmp/singbox/config.json`, overlay free check (`NEW_SZ_KB + 4096`), stop + atomic `mv -f /usr/bin/sing-box.new /usr/bin/sing-box`, restore `/tmp/sing-box.bak` if startup fails. `upgrade_panel` downloads `luci-app-singbox.tar.gz` + `SHA256SUMS` (proxy/direct fallback), verifies SHA256 + `tar -tzf`, checks free space, stops service with timeout, runs `SB_INAPP_UPGRADE=1 sh install.sh` (preserving `/etc/config/singbox`), writes `done` BEFORE detached `sleep 2` `rpcd`/`uhttpd` restart so the LuCI UI receives completion cleanly.
 - **Parsers & Schema:** Handles Sing-box JSON (`adapt_full_profile`), Clash YAML, Base64, `vless`/`vmess`/`trojan`/`hysteria2`/`tuic`/`ss`. Strips `tls.fragment*` on QUIC (`hysteria2`/`tuic`), parses & normalizes Hysteria2 `up_mbps`/`down_mbps` across `hy2://`/`hysteria2://` (`upmbps`/`up_mbps`/`up`, `downmbps`/`down_mbps`/`down` + `bps`/`kbps`/`mbps`/`gbps`/`tbps`), Clash YAML (`up`/`down`), `adapt_full_profile`, and `gen.uc` (dropping `<= 0`), drops `server_ports`/`hop_interval` on single-port Hy2, converts `fakeip` -> Real-IP (`disable_fakeip=1`), preserves `tun.mtu` (`>=1280`, default `9000`), smart `tun.stack` (`system` `<=128MB`, `mixed` `>128MB`), `default_mark: 8228`, local `.srs` preference (`/tmp/singbox_rules` -> `/etc/singbox/rules`).
@@ -53,4 +53,4 @@
 
 ## 5. Verification
 - `node .agents/skills/luci-singbox-test/scripts/validate.js`
-- `sh -n install.sh build_apk.sh luci-app-singbox_1.0.4_all/install.sh luci-app-singbox_1.0.4_all/files/etc/init.d/singbox luci-app-singbox_1.0.4_all/files/etc/hotplug.d/iface/30-singbox luci-app-singbox_1.0.4_all/files/etc/uci-defaults/99_singbox luci-app-singbox_1.0.4_all/files/usr/share/singbox/firewall.include`
+- `sh -n install.sh build_apk.sh luci-app-singbox_1.0.5_all/install.sh luci-app-singbox_1.0.5_all/files/etc/init.d/singbox luci-app-singbox_1.0.5_all/files/etc/hotplug.d/iface/30-singbox luci-app-singbox_1.0.5_all/files/etc/uci-defaults/99_singbox luci-app-singbox_1.0.5_all/files/usr/share/singbox/firewall.include`

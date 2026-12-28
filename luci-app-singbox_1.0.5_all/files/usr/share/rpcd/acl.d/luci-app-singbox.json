@@ -1,0 +1,58 @@
+{
+  "luci-app-singbox": {
+    "description": "Grant access to Singbox control and status procedures",
+    "read": {
+      "ubus": {
+        "luci.sbclient": [
+          "status",
+          "get_nodes",
+          "get_logs",
+          "get_features",
+          "get_core_info",
+          "get_upgrade_status",
+          "get_profiles",
+          "get_profile_content",
+          "get_connections",
+          "get_dns_settings",
+          "get_proxy_settings",
+          "get_lan_devices"
+        ]
+      },
+      "uci": [
+        "singbox"
+      ]
+    },
+    "write": {
+      "ubus": {
+        "luci.sbclient": [
+          "action",
+          "update_sub",
+          "select_node",
+          "toggle_feature",
+          "check_core_update",
+          "upgrade_core",
+          "upgrade_panel",
+          "clear_cache",
+          "save_profile",
+          "save_profile_content",
+          "activate_profile",
+          "delete_profile",
+          "update_all_subs",
+          "run_scheduled_updates",
+          "save_core_settings",
+          "save_dns_settings",
+          "save_proxy_settings",
+          "save_device_policy",
+          "delete_device_policy",
+          "toggle_log",
+          "close_connection",
+          "get_egress_info",
+          "test_latency",
+          "test_nat",
+          "test_dns",
+          "run_speed_test"
+        ]
+      }
+    }
+  }
+}
