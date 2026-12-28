@@ -325,7 +325,7 @@ return view.extend({
 
 		// 4. Hardware Stats & Sing-box Binary / Panel Updater (Sub-tab 2)
 		const coreVersionText = E('p', { class: 'sb-muted', style: 'margin: 4px 0 0 0; font-size: 13px;' }, inf.core_version || '-');
-		const appVersionText = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.5');
+		const appVersionText = E('span', { class: 'sb-stat-value', style: 'color: #3b82f6;' }, inf.app_version || '1.0.6');
 		const updateResultContainer = E('div', { style: 'margin-top: 15px;' });
 
 		function runUpgradeFlow(kind, targetTag) {

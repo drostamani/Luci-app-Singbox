@@ -464,6 +464,26 @@ function get_lan_ifname_set() {
 	return ifset;
 }
 
+function is_valid_ip_or_cidr(raw) {
+	let s = trim('' + (raw || ''));
+	if (length(s) === 0 || length(s) > 64) return false;
+	let slash = index(s, '/');
+	if (slash < 0) {
+		return util.is_safe_host(s) && (!!match(s, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) || index(s, ':') >= 0);
+	}
+	let addr = substr(s, 0, slash);
+	let pfx = substr(s, slash + 1);
+	if (!match(pfx, /^[0-9]+$/)) return false;
+	let n = int(pfx);
+	if (match(addr, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)) {
+		return n >= 0 && n <= 32;
+	}
+	if (index(addr, ':') >= 0 && util.is_safe_host(addr)) {
+		return n >= 0 && n <= 128;
+	}
+	return false;
+}
+
 function collect_lan_devices_raw() {
 	let lan_ifs = get_lan_ifname_set();
 	let by_mac = {};
@@ -474,6 +494,7 @@ function collect_lan_devices_raw() {
 		let mac = lc(trim('' + (mac_raw || '')));
 		let ip = trim('' + (ip_raw || ''));
 		let key = (length(mac) > 0 && match(mac, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/)) ? mac : ('ip:' + ip);
+		if (key === 'ip:') return null;
 		if (!by_mac[key]) {
 			by_mac[key] = {
 				mac: (substr(key, 0, 3) === 'ip:') ? '' : mac,
@@ -498,15 +519,17 @@ function collect_lan_devices_raw() {
 		return ent;
 	};
 
+	// 1. Live DHCPv4 leases
 	let leases = util.read_file('/tmp/dhcp.leases') || '';
 	for (let line in split(leases, '\n')) {
 		let cols = split(trim(line), /\s+/);
 		if (length(cols) >= 4) {
 			let ent = ensure_entry(cols[1], cols[2], cols[3]);
-			ent.online = true;
+			if (ent) ent.online = true;
 		}
 	}
 
+	// 2. Neighbor table across LAN/Guest interfaces (ARP + IPv6 NDP)
 	let neigh_out = util.exec_cmd('ip neigh show 2>/dev/null');
 	for (let line in split(neigh_out || '', '\n')) {
 		let t = trim(line);
@@ -524,13 +547,117 @@ function collect_lan_devices_raw() {
 		}
 		if (length(dev_name) > 0 && !lan_ifs[dev_name]) continue;
 		let ent = ensure_entry(mac_addr, ip, '');
-		if (length(dev_name) > 0 && length(ent.iface) === 0) ent.iface = dev_name;
-		if (match(t, /\b(REACHABLE|STALE|DELAY|PROBE|PERMANENT)\b/)) {
-			ent.online = true;
+		if (ent) {
+			if (length(dev_name) > 0 && length(ent.iface) === 0) ent.iface = dev_name;
+			if (match(t, /\b(REACHABLE|STALE|DELAY|PROBE|PERMANENT)\b/)) {
+				ent.online = true;
+			}
+		}
+	}
+
+	// 3. Static DHCP hosts (/etc/config/dhcp 'host' sections)
+	let host_names_by_ip = {};
+	try {
+		let cur = uci.cursor();
+		if (cur) {
+			cur.foreach('dhcp', 'host', function(s) {
+				if (type(s) !== 'object') return;
+				let nm = trim('' + (s.name || ''));
+				let sip = trim('' + (s.ip || ''));
+				let macs = [];
+				if (type(s.mac) === 'array') {
+					for (let m in s.mac) push(macs, trim('' + m));
+				} else if (type(s.mac) === 'string') {
+					for (let m in split(trim(s.mac), /\s+/)) {
+						if (length(m) > 0) push(macs, m);
+					}
+				}
+				if (length(sip) > 0 && length(nm) > 0) host_names_by_ip[sip] = nm;
+				if (length(macs) > 0) {
+					for (let m in macs) ensure_entry(m, sip, nm);
+				} else if (length(sip) > 0) {
+					ensure_entry('', sip, nm);
+				}
+			});
+		}
+	} catch (e) {}
+
+	// 4. odhcpd / dnsmasq host hints (/tmp/hosts/*) for IPv6 hostnames & offline hints
+	let hosts_raw = util.exec_cmd('cat /tmp/hosts/* 2>/dev/null');
+	for (let line in split(hosts_raw || '', '\n')) {
+		let t = trim(line);
+		if (length(t) === 0 || substr(t, 0, 1) === '#') continue;
+		let cols = split(t, /\s+/);
+		if (length(cols) >= 2) {
+			let hip = cols[0];
+			let hname = cols[1];
+			if (index(hip, '127.') === 0 || hip === '::1' || index(hip, 'fe80:') === 0) continue;
+			if (ip_to_mac[hip]) {
+				let ent = by_mac[ip_to_mac[hip]];
+				if (ent && length(ent.name) === 0 && length(hname) > 0 && hname !== 'localhost') {
+					ent.name = replace(hname, /\.lan$/, '');
+				}
+			} else if (length(hname) > 0 && hname !== 'localhost') {
+				host_names_by_ip[hip] = replace(hname, /\.lan$/, '');
+			}
+		}
+	}
+	for (let k in mac_order) {
+		let ent = by_mac[k];
+		if (ent && length(ent.name) === 0) {
+			for (let ip in ent.ips) {
+				if (host_names_by_ip[ip]) {
+					ent.name = host_names_by_ip[ip];
+					break;
+				}
+			}
 		}
 	}
 
 	return { by_key: by_mac, order: mac_order, ip_to_key: ip_to_mac };
+}
+
+function normalize_saved_device_entry(s) {
+	if (type(s) !== 'object') return null;
+	let mac = lc(trim('' + (s.mac || '')));
+	let ip = trim('' + (s.ip || ''));
+	if (length(mac) === 0 && length(ip) === 0) return null;
+	let mode = lc(trim('' + (s.mode || '')));
+	let node = trim('' + (s.node || ''));
+	let port_mode = lc(trim('' + (s.port_mode || 'all')));
+	let ports = trim('' + (s.ports || ''));
+	let pol = trim('' + (s.policy || ''));
+
+	if (length(mode) === 0) {
+		if (pol === 'direct') mode = 'direct';
+		else if (pol === 'block') mode = 'block';
+		else if (pol === 'proxy') mode = 'global';
+		else if (substr(pol, 0, 5) === 'node:') {
+			mode = 'global';
+			if (length(node) === 0) node = trim(substr(pol, 5));
+		} else {
+			mode = 'default';
+		}
+	}
+	if (mode !== 'smart' && mode !== 'global' && mode !== 'direct' && mode !== 'block') {
+		mode = 'default';
+	}
+	if (node === 'active' || node === 'default') node = '';
+	if (port_mode !== 'all' && port_mode !== 'tcp_only' && port_mode !== 'udp_only' &&
+		port_mode !== 'web_only' && port_mode !== 'only_ports' && port_mode !== 'bypass_ports') {
+		port_mode = 'all';
+	}
+	return {
+		sec: s['.name'],
+		mac: mac,
+		ip: ip,
+		name: trim('' + (s.name || '')),
+		mode: mode,
+		node: node,
+		port_mode: port_mode,
+		ports: ports,
+		policy: pol || mode
+	};
 }
 
 function get_saved_device_policies() {
@@ -539,19 +666,8 @@ function get_saved_device_policies() {
 		let cur = uci.cursor();
 		if (cur) {
 			cur.foreach('singbox', 'device', function(s) {
-				if (type(s) === 'object') {
-					let pol = trim('' + (s.policy || 'default'));
-					let mac = lc(trim('' + (s.mac || '')));
-					let ip = trim('' + (s.ip || ''));
-					if (length(mac) === 0 && length(ip) === 0) return;
-					push(list, {
-						sec: s['.name'],
-						mac: mac,
-						ip: ip,
-						name: trim('' + (s.name || '')),
-						policy: pol
-					});
-				}
+				let norm = normalize_saved_device_entry(s);
+				if (norm) push(list, norm);
 			});
 		}
 	} catch (e) {}
@@ -564,17 +680,25 @@ function resolve_device_rules_for_config() {
 	let live = collect_lan_devices_raw();
 	let rules = [];
 	for (let s in saved) {
-		if (!s || s.policy === 'default') continue;
+		if (!s || s.mode === 'default') continue;
 		let key = (length(s.mac) > 0) ? s.mac : ('ip:' + s.ip);
 		let ent = live.by_key[key];
 		let ips = [];
 		if (ent && length(ent.ips) > 0) {
 			for (let ip in ent.ips) push(ips, ip);
-		} else if (length(s.ip) > 0) {
+		}
+		if (length(s.ip) > 0 && index(ips, s.ip) < 0) {
 			push(ips, s.ip);
 		}
 		if (length(ips) > 0) {
-			push(rules, { ips: ips, policy: s.policy });
+			push(rules, {
+				ips: ips,
+				mode: s.mode,
+				node: s.node,
+				port_mode: s.port_mode,
+				ports: s.ports,
+				policy: s.policy
+			});
 		}
 	}
 	return rules;
@@ -1328,6 +1452,7 @@ export function get_lan_devices() {
 
 	// Enrich with Clash API connection counts & traffic per LAN client IP
 	let conn_stats = {};
+	let router_ips = get_lan_ip_set();
 	let meta = get_clash_runtime_meta();
 	let auth = clash_auth_flag(meta.secret);
 	let raw_c = util.exec_cmd('curl -s -m 2' + auth + 'http://127.0.0.1:' + meta.port + '/connections 2>/dev/null');
@@ -1337,11 +1462,27 @@ export function get_lan_devices() {
 			for (let c in (cobj.connections || [])) {
 				if (!c || type(c.metadata) !== 'object') continue;
 				let sip = trim('' + (c.metadata.sourceIP || ''));
-				if (length(sip) === 0) continue;
+				if (length(sip) === 0 || sip === '127.0.0.1' || sip === '::1') continue;
 				if (!conn_stats[sip]) conn_stats[sip] = { count: 0, up: 0, down: 0 };
 				conn_stats[sip].count += 1;
 				conn_stats[sip].up += int(c.upload || 0);
 				conn_stats[sip].down += int(c.download || 0);
+				// Also include routed LAN/subnet client IPs visible only via live connections
+				if (!live.ip_to_key[sip] && !router_ips[sip] && index(sip, '127.') !== 0) {
+					let k_sip = 'ip:' + sip;
+					if (!live.by_key[k_sip]) {
+						live.by_key[k_sip] = {
+							mac: '',
+							ip: sip,
+							ips: [sip],
+							name: '',
+							iface: 'routed',
+							online: true
+						};
+						push(live.order, k_sip);
+					}
+					live.ip_to_key[sip] = k_sip;
+				}
 			}
 		} catch (e) {}
 	}
@@ -1363,12 +1504,18 @@ export function get_lan_devices() {
 			}
 		}
 		push(devices, {
+			sec: pol_obj ? pol_obj.sec : '',
 			mac: ent.mac,
 			ip: ent.ip || (length(ent.ips) > 0 ? ent.ips[0] : ''),
 			ips: ent.ips,
 			name: ent.name || (pol_obj ? pol_obj.name : ''),
 			iface: ent.iface,
 			online: ent.online,
+			manual: false,
+			mode: pol_obj ? pol_obj.mode : 'default',
+			node: pol_obj ? pol_obj.node : '',
+			port_mode: pol_obj ? pol_obj.port_mode : 'all',
+			ports: pol_obj ? pol_obj.ports : '',
 			policy: pol_obj ? pol_obj.policy : 'default',
 			connections: conns,
 			upload: up_b,
@@ -1379,24 +1526,33 @@ export function get_lan_devices() {
 	for (let s in saved) {
 		let k = (length(s.mac) > 0) ? s.mac : ('ip:' + s.ip);
 		if (!seen[k]) {
+			let is_cidr = (length(s.ip) > 0 && index(s.ip, '/') >= 0);
+			let st = (!is_cidr && conn_stats[s.ip]) ? conn_stats[s.ip] : null;
 			push(devices, {
+				sec: s.sec,
 				mac: s.mac,
 				ip: s.ip,
 				ips: length(s.ip) > 0 ? [s.ip] : [],
 				name: s.name,
-				iface: '',
-				online: false,
+				iface: is_cidr ? 'cidr' : '',
+				online: is_cidr || (st !== null),
+				manual: (length(s.mac) === 0),
+				mode: s.mode,
+				node: s.node,
+				port_mode: s.port_mode,
+				ports: s.ports,
 				policy: s.policy,
-				connections: 0,
-				upload: 0,
-				download: 0
+				connections: st ? st.count : 0,
+				upload: st ? st.up : 0,
+				download: st ? st.down : 0
 			});
 		}
 	}
 
 	sort(devices, function(a, b) {
+		if (a.manual !== b.manual) return a.manual ? 1 : -1;
 		if (a.online !== b.online) return a.online ? -1 : 1;
-		if ((a.policy !== 'default') !== (b.policy !== 'default')) return (a.policy !== 'default') ? -1 : 1;
+		if ((a.mode !== 'default') !== (b.mode !== 'default')) return (a.mode !== 'default') ? -1 : 1;
 		return (b.connections || 0) - (a.connections || 0);
 	});
 
@@ -1405,38 +1561,70 @@ export function get_lan_devices() {
 	for (let n in nodes) {
 		if (n && n.tag) push(node_tags, n.tag);
 	}
+	let feat = get_features();
 	return {
 		success: true,
 		devices: devices,
 		node_tags: node_tags,
-		active_node: get_current_node()
+		active_node: get_current_node(),
+		disable_fakeip: feat.disable_fakeip
 	};
 };
 
-export function save_device_policy(mac, ip, name, policy) {
+export function save_device_policy(mac, ip, name, policy, mode_arg, node_arg, port_mode_arg, ports_arg, sec_arg) {
 	let clean_mac = lc(trim('' + (mac || '')));
 	let clean_ip = trim('' + (ip || ''));
 	let clean_name = trim('' + (name || ''));
-	let pol = trim('' + (policy || 'default'));
+	let pol = trim('' + (policy || ''));
+	let mode = lc(trim('' + (mode_arg || '')));
+	let node = trim('' + (node_arg || ''));
+	let port_mode = lc(trim('' + (port_mode_arg || 'all')));
+	let ports = trim('' + (ports_arg || ''));
+
+	if (length(mode) === 0) {
+		if (pol === 'direct') mode = 'direct';
+		else if (pol === 'block') mode = 'block';
+		else if (pol === 'proxy') mode = 'global';
+		else if (substr(pol, 0, 5) === 'node:') {
+			mode = 'global';
+			if (length(node) === 0) node = trim(substr(pol, 5));
+		} else {
+			mode = 'default';
+		}
+	}
+	if (node === 'active' || node === 'default') node = '';
 
 	if (length(clean_mac) > 0 && !match(clean_mac, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/)) {
 		return { success: false, error: 'Invalid MAC address' };
 	}
-	if (length(clean_ip) > 0 && !util.is_safe_host(clean_ip)) {
-		return { success: false, error: 'Invalid IP address' };
+	if (length(clean_ip) > 0 && !is_valid_ip_or_cidr(clean_ip)) {
+		return { success: false, error: 'Invalid IP address or CIDR (e.g. 192.168.1.50 or 192.168.1.0/24)' };
 	}
 	if (length(clean_mac) === 0 && length(clean_ip) === 0) {
-		return { success: false, error: 'Device MAC or IP is required' };
+		return { success: false, error: 'Device MAC or IP/CIDR is required' };
 	}
-	if (pol !== 'default' && pol !== 'proxy' && pol !== 'direct' && pol !== 'block' && substr(pol, 0, 5) !== 'node:') {
-		return { success: false, error: 'Invalid routing policy' };
+	if (mode !== 'default' && mode !== 'smart' && mode !== 'global' && mode !== 'direct' && mode !== 'block') {
+		return { success: false, error: 'Invalid access control mode' };
 	}
-	if (substr(pol, 0, 5) === 'node:' && length(trim(substr(pol, 5))) === 0) {
-		return { success: false, error: 'Missing target node tag' };
+	if (port_mode !== 'all' && port_mode !== 'tcp_only' && port_mode !== 'udp_only' &&
+		port_mode !== 'web_only' && port_mode !== 'only_ports' && port_mode !== 'bypass_ports') {
+		return { success: false, error: 'Invalid port/protocol filter mode' };
+	}
+	if (mode !== 'default' && (port_mode === 'only_ports' || port_mode === 'bypass_ports')) {
+		let pchk = parser.parse_device_ports_spec(ports);
+		if (!pchk.ok) {
+			return { success: false, error: pchk.error };
+		}
+		if (length(pchk.ports) === 0 && length(pchk.ranges) === 0) {
+			return { success: false, error: 'Please enter at least one port or range (e.g. 80,443,8000-8100)' };
+		}
 	}
 
+	let sec_raw = trim('' + (sec_arg || ''));
 	let id_base = (length(clean_mac) > 0) ? clean_mac : clean_ip;
-	let sec = 'dev_' + replace(id_base, /[^A-Za-z0-9]/g, '_');
+	let sec = (length(sec_raw) > 0 && match(sec_raw, /^(dev|acl)_[A-Za-z0-9_]+$/))
+		? sec_raw
+		: ('dev_' + replace(id_base, /[^A-Za-z0-9]/g, '_'));
 	let esc = util.sh_escape;
 
 	let prev_cfg = util.read_file('/tmp/singbox/config.json');
@@ -1446,14 +1634,19 @@ export function save_device_policy(mac, ip, name, policy) {
 		if (cur) prev_sec = cur.get_all('singbox', sec);
 	} catch (e) {}
 
-	if (pol === 'default') {
+	if (mode === 'default') {
 		util.exec_cmd("uci -q delete singbox." + sec + "; uci commit singbox");
 	} else {
+		let summary_pol = (length(node) > 0 && (mode === 'global' || mode === 'smart')) ? ('node:' + node) : mode;
 		let ucmd = "uci set singbox." + sec + "=device; " +
 			"uci set singbox." + sec + ".mac='" + esc(clean_mac) + "'; " +
 			"uci set singbox." + sec + ".ip='" + esc(clean_ip) + "'; " +
 			"uci set singbox." + sec + ".name='" + esc(clean_name) + "'; " +
-			"uci set singbox." + sec + ".policy='" + esc(pol) + "'; " +
+			"uci set singbox." + sec + ".mode='" + esc(mode) + "'; " +
+			"uci set singbox." + sec + ".node='" + esc(node) + "'; " +
+			"uci set singbox." + sec + ".port_mode='" + esc(port_mode) + "'; " +
+			"uci set singbox." + sec + ".ports='" + esc(ports) + "'; " +
+			"uci set singbox." + sec + ".policy='" + esc(summary_pol) + "'; " +
 			"uci commit singbox";
 		util.exec_cmd(ucmd);
 	}
@@ -1467,13 +1660,17 @@ export function save_device_policy(mac, ip, name, policy) {
 				"uci set singbox." + sec + ".mac='" + esc(prev_sec.mac || '') + "'; " +
 				"uci set singbox." + sec + ".ip='" + esc(prev_sec.ip || '') + "'; " +
 				"uci set singbox." + sec + ".name='" + esc(prev_sec.name || '') + "'; " +
+				"uci set singbox." + sec + ".mode='" + esc(prev_sec.mode || '') + "'; " +
+				"uci set singbox." + sec + ".node='" + esc(prev_sec.node || '') + "'; " +
+				"uci set singbox." + sec + ".port_mode='" + esc(prev_sec.port_mode || 'all') + "'; " +
+				"uci set singbox." + sec + ".ports='" + esc(prev_sec.ports || '') + "'; " +
 				"uci set singbox." + sec + ".policy='" + esc(prev_sec.policy || 'default') + "'; uci commit singbox";
 			util.exec_cmd(rb);
 		} else {
 			util.exec_cmd("uci -q delete singbox." + sec + "; uci commit singbox");
 		}
 		if (prev_cfg) util.write_file('/tmp/singbox/config.json', prev_cfg);
-		return { success: false, error: trim(chk) || 'sing-box validation failed for device rule' };
+		return { success: false, error: trim(chk) || 'sing-box validation failed for Access Control rule' };
 	}
 
 	let st = get_service_status();
@@ -1485,18 +1682,18 @@ export function save_device_policy(mac, ip, name, policy) {
 		service_action('restart');
 		restarted = true;
 	}
-	return { success: true, sec: sec, policy: pol, restarted: restarted };
+	return { success: true, sec: sec, mode: mode, node: node, port_mode: port_mode, ports: ports, restarted: restarted };
 };
 
-export function delete_device_policy(mac, ip) {
-	return save_device_policy(mac, ip, '', 'default');
+export function delete_device_policy(mac, ip, sec) {
+	return save_device_policy(mac, ip, '', 'default', 'default', '', 'all', '', sec);
 };
 
 export function get_core_info() {
 	let ver = trim(util.exec_cmd('/usr/bin/sing-box version 2>/dev/null | head -n 1'));
 	let arch = trim(util.exec_cmd('uname -m'));
 	let os_ver = trim(util.exec_cmd('. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION"'));
-	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.5');
+	let app_ver = trim(util.read_file('/usr/share/singbox/VERSION') || '1.0.6');
 	let mem_raw = util.read_file('/proc/meminfo') || '';
 	let mem_total_mb = 0;
 	let mem_avail_mb = 0;
@@ -1583,7 +1780,7 @@ export function check_core_update() {
 	let latest_clean = replace(tag_name, /^v/, '');
 	let has_update = semver_gt(latest_clean, cur_clean);
 
-	let panel_cur = raw_info.app_version || '1.0.5';
+	let panel_cur = raw_info.app_version || '1.0.6';
 	let panel_api_url = 'https://api.github.com/repos/drostamani/Luci-app-Singbox/releases/latest';
 	let panel_rel = null;
 	if (st.running) {

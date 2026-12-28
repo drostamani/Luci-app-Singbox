@@ -299,14 +299,14 @@ const callGetLanDevices = rpc.declare({
 const callSaveDevicePolicy = rpc.declare({
 	object: 'luci.sbclient',
 	method: 'save_device_policy',
-	params: ['mac', 'ip', 'name', 'policy'],
+	params: ['mac', 'ip', 'name', 'policy', 'mode', 'node', 'port_mode', 'ports', 'sec'],
 	expect: {}
 });
 
 const callDeleteDevicePolicy = rpc.declare({
 	object: 'luci.sbclient',
 	method: 'delete_device_policy',
-	params: ['mac', 'ip'],
+	params: ['mac', 'ip', 'sec'],
 	expect: {}
 });
 
@@ -406,6 +406,7 @@ return baseclass.extend({
 			{ slug: 'overview', icon: '📊', label: _('Overview') },
 			{ slug: 'nodes', icon: '🌐', label: _('Nodes') },
 			{ slug: 'profiles', icon: '📁', label: _('Profiles') },
+			{ slug: 'acl', icon: '🛡️', label: _('Access') },
 			{ slug: 'tools', icon: '🛠️', label: _('Tools') },
 			{ slug: 'update', icon: '⚙️', label: _('System') },
 			{ slug: 'logs', icon: '📡', label: _('Activity') }

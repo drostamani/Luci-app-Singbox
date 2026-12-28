@@ -141,64 +141,314 @@ function normalize_source_cidr(raw_ip) {
 	return null;
 };
 
+export function parse_device_ports_spec(raw_ports) {
+	let s = trim('' + (raw_ports || ''));
+	if (length(s) === 0) return { ok: true, ports: [], ranges: [] };
+	let single_map = {};
+	let single_list = [];
+	let range_map = {};
+	let range_list = [];
+	for (let tok in split(s, /[,;\s]+/)) {
+		let t = trim('' + tok);
+		if (length(t) === 0) continue;
+		if (match(t, /^[0-9]+$/)) {
+			let p = int(t);
+			if (p < 1 || p > 65535) return { ok: false, error: 'Port out of range (1-65535): ' + t, ports: [], ranges: [] };
+			if (!single_map[p]) {
+				single_map[p] = true;
+				push(single_list, p);
+			}
+			continue;
+		}
+		let rm = match(t, /^([0-9]+)[:-]([0-9]+)$/);
+		if (rm && length(rm) >= 3) {
+			let p1 = int(rm[1]);
+			let p2 = int(rm[2]);
+			if (p1 < 1 || p2 > 65535 || p1 > p2) {
+				return { ok: false, error: 'Invalid port range: ' + t, ports: [], ranges: [] };
+			}
+			if (p1 === p2) {
+				if (!single_map[p1]) {
+					single_map[p1] = true;
+					push(single_list, p1);
+				}
+			} else {
+				let rk = p1 + ':' + p2;
+				if (!range_map[rk]) {
+					range_map[rk] = true;
+					push(range_list, rk);
+				}
+			}
+			continue;
+		}
+		return { ok: false, error: 'Invalid port token: ' + t, ports: [], ranges: [] };
+	}
+	return { ok: true, ports: single_list, ranges: range_list };
+};
+
+function normalize_device_rule(dr) {
+	if (type(dr) !== 'object') return null;
+	let pol = trim('' + (dr.policy || ''));
+	let mode = lc(trim('' + (dr.mode || '')));
+	let node = trim('' + (dr.node || ''));
+	let port_mode = lc(trim('' + (dr.port_mode || 'all')));
+	let ports = trim('' + (dr.ports || ''));
+
+	if (length(mode) === 0) {
+		if (pol === 'direct') mode = 'direct';
+		else if (pol === 'block') mode = 'block';
+		else if (pol === 'proxy') mode = 'global';
+		else if (substr(pol, 0, 5) === 'node:') {
+			mode = 'global';
+			if (length(node) === 0) node = trim(substr(pol, 5));
+		} else {
+			mode = 'default';
+		}
+	}
+	if (mode !== 'smart' && mode !== 'global' && mode !== 'direct' && mode !== 'block') {
+		mode = 'default';
+	}
+	if (node === 'active' || node === 'default') node = '';
+	if (port_mode !== 'all' && port_mode !== 'tcp_only' && port_mode !== 'udp_only' &&
+		port_mode !== 'web_only' && port_mode !== 'only_ports' && port_mode !== 'bypass_ports') {
+		port_mode = 'all';
+	}
+	return {
+		mode: mode,
+		node: node,
+		port_mode: port_mode,
+		ports: ports,
+		ips: type(dr.ips) === 'array' ? dr.ips : []
+	};
+};
+
+function cidr_prefix_weight(cidr) {
+	let idx = index(cidr, '/');
+	if (idx < 0) return 128;
+	let plen = int(substr(cidr, idx + 1));
+	return (index(cidr, ':') >= 0) ? plen : (plen + 96);
+};
+
+function emit_device_rule_variants(target_arr, cidrs, net, pspec, outbound_tag, action_name) {
+	let mk = function(extra_port, extra_range) {
+		let r = { source_ip_cidr: cidrs };
+		if (net && length(net) > 0) r.network = net;
+		if (extra_port) r.port = extra_port;
+		if (extra_range) r.port_range = extra_range;
+		if (outbound_tag && length(outbound_tag) > 0) r.outbound = outbound_tag;
+		if (action_name && length(action_name) > 0) r.action = action_name;
+		return r;
+	};
+	let has_p = pspec && type(pspec.ports) === 'array' && length(pspec.ports) > 0;
+	let has_r = pspec && type(pspec.ranges) === 'array' && length(pspec.ranges) > 0;
+	if (!has_p && !has_r) {
+		push(target_arr, mk(null, null));
+		return;
+	}
+	if (has_p) push(target_arr, mk(pspec.ports, null));
+	if (has_r) push(target_arr, mk(null, pspec.ranges));
+};
+
+export function inject_device_dns_rules(dns_rules, device_rules, meta) {
+	if (type(dns_rules) !== 'array' || type(device_rules) !== 'array' || length(device_rules) === 0) {
+		return dns_rules;
+	}
+	let m = meta || {};
+	let direct_tag = trim('' + (m.direct_tag || 'direct-dns'));
+	let remote_tag = trim('' + (m.remote_tag || 'remote-dns'));
+	let fakeip_tag = trim('' + (m.fakeip_tag || ''));
+	let has_ipv6 = (m.has_ipv6 === true);
+	let ipv6_proxy = (m.ipv6_proxy === true);
+	let allow_proxy_v6 = (m.allow_proxy_v6 === true);
+
+	let block_cidrs = [];
+	let direct_cidrs = [];
+	let global_cidrs = [];
+	let seen_cidr = {};
+
+	let norm_list = [];
+	for (let raw_dr in device_rules) {
+		let nd = normalize_device_rule(raw_dr);
+		if (!nd || nd.mode === 'default' || length(nd.ips) === 0) continue;
+		let max_w = 0;
+		let cidrs = [];
+		for (let raw_ip in nd.ips) {
+			let c = normalize_source_cidr(raw_ip);
+			if (c) {
+				let w = cidr_prefix_weight(c);
+				if (w > max_w) max_w = w;
+				push(cidrs, c);
+			}
+		}
+		if (length(cidrs) === 0) continue;
+		nd.cidrs = cidrs;
+		nd.weight = max_w;
+		push(norm_list, nd);
+	}
+	sort(norm_list, function(a, b) { return (b.weight || 0) - (a.weight || 0); });
+
+	for (let nd in norm_list) {
+		if (nd.port_mode !== 'all') continue;
+		let uniq = [];
+		for (let c in nd.cidrs) {
+			if (!seen_cidr[c]) {
+				seen_cidr[c] = true;
+				push(uniq, c);
+			}
+		}
+		if (length(uniq) === 0) continue;
+		if (nd.mode === 'block') {
+			for (let c in uniq) push(block_cidrs, c);
+		} else if (nd.mode === 'direct') {
+			for (let c in uniq) push(direct_cidrs, c);
+		} else if (nd.mode === 'global') {
+			for (let c in uniq) push(global_cidrs, c);
+		}
+	}
+
+	if (length(block_cidrs) === 0 && length(direct_cidrs) === 0 && length(global_cidrs) === 0) {
+		return dns_rules;
+	}
+
+	let inject_dns = [];
+	if (length(block_cidrs) > 0) {
+		push(inject_dns, { source_ip_cidr: block_cidrs, action: 'predefined', rcode: 'REFUSED' });
+	}
+	if (length(direct_cidrs) > 0) {
+		if (ipv6_proxy && !has_ipv6) {
+			push(inject_dns, { source_ip_cidr: direct_cidrs, query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+		}
+		push(inject_dns, { source_ip_cidr: direct_cidrs, server: direct_tag });
+	}
+	if (length(global_cidrs) > 0) {
+		if (ipv6_proxy && !allow_proxy_v6) {
+			push(inject_dns, { source_ip_cidr: global_cidrs, query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+		}
+		if (length(fakeip_tag) > 0) {
+			push(inject_dns, { source_ip_cidr: global_cidrs, query_type: allow_proxy_v6 ? ['A', 'AAAA'] : ['A'], server: fakeip_tag });
+		}
+		push(inject_dns, { source_ip_cidr: global_cidrs, server: remote_tag });
+	}
+
+	let is_sys_dns_rule = function(dr) {
+		if (!dr) return false;
+		if (dr.server === 'ntp-dns') return true;
+		if (dr.domain && type(dr.domain) === 'array' && index(dr.domain, 'use-application-dns.net') >= 0) return true;
+		if (dr.domain_suffix && type(dr.domain_suffix) === 'array' && index(dr.domain_suffix, 'pool.ntp.org') >= 0) return true;
+		if (dr.rule_set && (dr.action === 'predefined' || dr.action === 'reject')) {
+			let rs = type(dr.rule_set) === 'array' ? dr.rule_set : [dr.rule_set];
+			for (let t in rs) {
+				if (t && (index('' + t, 'ads') >= 0 || index('' + t, '-ad') >= 0)) return true;
+			}
+		}
+		if (dr.action === 'predefined' && type(dr.query_type) === 'array' && index(dr.query_type, 'AAAA') >= 0 && !dr.domain && !dr.domain_suffix && !dr.rule_set && !dr.source_ip_cidr) {
+			return true;
+		}
+		return false;
+	};
+
+	let last_sys = -1;
+	for (let i = 0; i < length(dns_rules); i++) {
+		if (is_sys_dns_rule(dns_rules[i])) last_sys = i;
+		else break;
+	}
+
+	let out = [];
+	if (last_sys < 0) {
+		for (let r in inject_dns) push(out, r);
+	}
+	for (let i = 0; i < length(dns_rules); i++) {
+		push(out, dns_rules[i]);
+		if (i === last_sys) {
+			for (let r in inject_dns) push(out, r);
+		}
+	}
+	return out;
+};
+
 export function inject_device_route_rules(rules, device_rules, valid_tags, default_proxy_tag) {
 	if (type(rules) !== 'array' || type(device_rules) !== 'array' || length(device_rules) === 0) {
 		return rules;
 	}
 	let proxy_tag = (default_proxy_tag && (!valid_tags || valid_tags[default_proxy_tag])) ? default_proxy_tag : 'proxy';
-	let block_cidrs = [];
-	let direct_cidrs = [];
-	let force_proxy_cidrs = [];
-	let node_map = {};
-	let node_order = [];
-	let seen_cidr = {};
-
-	for (let dr in device_rules) {
-		if (type(dr) !== 'object' || type(dr.ips) !== 'array') continue;
-		let pol = trim('' + (dr.policy || ''));
-		if (length(pol) === 0 || pol === 'default') continue;
+	let norm_list = [];
+	for (let raw_dr in device_rules) {
+		let nd = normalize_device_rule(raw_dr);
+		if (!nd || nd.mode === 'default' || length(nd.ips) === 0) continue;
 		let cidrs = [];
-		for (let raw_ip in dr.ips) {
+		let seen_local = {};
+		let max_w = 0;
+		for (let raw_ip in nd.ips) {
 			let c = normalize_source_cidr(raw_ip);
-			if (c && !seen_cidr[c]) {
-				seen_cidr[c] = true;
+			if (c && !seen_local[c]) {
+				seen_local[c] = true;
+				let w = cidr_prefix_weight(c);
+				if (w > max_w) max_w = w;
 				push(cidrs, c);
 			}
 		}
 		if (length(cidrs) === 0) continue;
-		if (pol === 'block') {
-			for (let c in cidrs) push(block_cidrs, c);
-		} else if (pol === 'direct') {
-			for (let c in cidrs) push(direct_cidrs, c);
-		} else if (pol === 'proxy') {
-			for (let c in cidrs) push(force_proxy_cidrs, c);
-		} else if (substr(pol, 0, 5) === 'node:') {
-			let ntag = trim(substr(pol, 5));
-			if (length(ntag) > 0 && valid_tags && valid_tags[ntag]) {
-				if (!node_map[ntag]) {
-					node_map[ntag] = [];
-					push(node_order, ntag);
-				}
-				for (let c in cidrs) push(node_map[ntag], c);
-			} else {
-				for (let c in cidrs) push(force_proxy_cidrs, c);
-			}
-		}
+		nd.cidrs = cidrs;
+		nd.weight = max_w;
+		push(norm_list, nd);
 	}
+	if (length(norm_list) === 0) return rules;
+	sort(norm_list, function(a, b) { return (b.weight || 0) - (a.weight || 0); });
 
 	let pre_rules = [];
-	if (length(block_cidrs) > 0) push(pre_rules, { source_ip_cidr: block_cidrs, action: 'reject' });
-	if (length(direct_cidrs) > 0) push(pre_rules, { source_ip_cidr: direct_cidrs, outbound: 'direct' });
-
 	let mid_rules = [];
-	if (length(force_proxy_cidrs) > 0 && (!valid_tags || valid_tags[proxy_tag])) {
-		push(mid_rules, { source_ip_cidr: force_proxy_cidrs, outbound: proxy_tag });
-	}
-
 	let post_rules = [];
-	for (let ntag in node_order) {
-		if (length(node_map[ntag]) > 0) {
-			push(post_rules, { source_ip_cidr: node_map[ntag], outbound: ntag });
+
+	for (let nd in norm_list) {
+		let cidrs = nd.cidrs;
+		let pm = nd.port_mode;
+		let pspec = null;
+		if (pm === 'web_only') {
+			pm = 'only_ports';
+			pspec = { ports: [80, 443], ranges: [] };
+		} else if (pm === 'only_ports' || pm === 'bypass_ports') {
+			let parsed_p = parse_device_ports_spec(nd.ports);
+			if (parsed_p.ok && (length(parsed_p.ports) > 0 || length(parsed_p.ranges) > 0)) {
+				pspec = parsed_p;
+			} else {
+				pm = 'all';
+			}
+		}
+
+		if (nd.mode === 'block') {
+			if (pm === 'tcp_only') emit_device_rule_variants(pre_rules, cidrs, 'tcp', null, null, 'reject');
+			else if (pm === 'udp_only') emit_device_rule_variants(pre_rules, cidrs, 'udp', null, null, 'reject');
+			else if (pm === 'only_ports') emit_device_rule_variants(pre_rules, cidrs, null, pspec, null, 'reject');
+			else emit_device_rule_variants(pre_rules, cidrs, null, null, null, 'reject');
+			continue;
+		}
+
+		if (nd.mode === 'direct') {
+			if (pm === 'tcp_only') emit_device_rule_variants(pre_rules, cidrs, 'tcp', null, 'direct', null);
+			else if (pm === 'udp_only') emit_device_rule_variants(pre_rules, cidrs, 'udp', null, 'direct', null);
+			else if (pm === 'only_ports') emit_device_rule_variants(pre_rules, cidrs, null, pspec, 'direct', null);
+			else emit_device_rule_variants(pre_rules, cidrs, null, null, 'direct', null);
+			continue;
+		}
+
+		let target_ob = (length(nd.node) > 0 && (!valid_tags || valid_tags[nd.node])) ? nd.node : proxy_tag;
+		if (valid_tags && !valid_tags[target_ob]) continue;
+		let dest_band = (nd.mode === 'global') ? mid_rules : post_rules;
+
+		if (pm === 'tcp_only') {
+			emit_device_rule_variants(pre_rules, cidrs, 'udp', null, 'direct', null);
+			emit_device_rule_variants(dest_band, cidrs, 'tcp', null, target_ob, null);
+		} else if (pm === 'udp_only') {
+			emit_device_rule_variants(pre_rules, cidrs, 'tcp', null, 'direct', null);
+			emit_device_rule_variants(dest_band, cidrs, 'udp', null, target_ob, null);
+		} else if (pm === 'bypass_ports') {
+			emit_device_rule_variants(pre_rules, cidrs, null, pspec, 'direct', null);
+			emit_device_rule_variants(dest_band, cidrs, null, null, target_ob, null);
+		} else if (pm === 'only_ports') {
+			emit_device_rule_variants(dest_band, cidrs, null, pspec, target_ob, null);
+			emit_device_rule_variants(dest_band, cidrs, null, null, 'direct', null);
+		} else {
+			emit_device_rule_variants(dest_band, cidrs, null, null, target_ob, null);
 		}
 	}
 
@@ -1686,6 +1936,27 @@ export function adapt_full_profile(profile, opts) {
 		}
 		if (!p.dns.cache_capacity || int(p.dns.cache_capacity) <= 0 || int(p.dns.cache_capacity) > mem_prof.dns_cache_capacity) {
 			p.dns.cache_capacity = mem_prof.dns_cache_capacity;
+		}
+		if (type(options.device_rules) === 'array' && length(options.device_rules) > 0) {
+			let d_tag = 'direct-dns';
+			let r_tag = 'remote-dns';
+			let f_tag = '';
+			if (type(p.dns.servers) === 'array') {
+				for (let s in p.dns.servers) {
+					if (!s || !s.tag) continue;
+					if (s.type === 'fakeip') f_tag = s.tag;
+					else if (!s.detour && s.tag !== 'ntp-dns' && s.tag !== 'block') d_tag = s.tag;
+					else if (s.detour) r_tag = s.tag;
+				}
+			}
+			p.dns.rules = inject_device_dns_rules(p.dns.rules, options.device_rules, {
+				direct_tag: d_tag,
+				remote_tag: r_tag,
+				fakeip_tag: f_tag,
+				has_ipv6: (options.has_ipv6 === true),
+				ipv6_proxy: ipv6_proxy,
+				allow_proxy_v6: allow_proxy_v6
+			});
 		}
 	}
 

@@ -111,10 +111,10 @@ export function handle_rpc(method, params) {
 		return core.get_lan_devices();
 	}
 	if (method === 'save_device_policy') {
-		return core.save_device_policy(p.mac, p.ip, p.name, p.policy);
+		return core.save_device_policy(p.mac, p.ip, p.name, p.policy, p.mode, p.node, p.port_mode, p.ports, p.sec);
 	}
 	if (method === 'delete_device_policy') {
-		return core.delete_device_policy(p.mac, p.ip);
+		return core.delete_device_policy(p.mac, p.ip, p.sec);
 	}
 	return { error: 'Unknown RPC method: ' + method };
 };

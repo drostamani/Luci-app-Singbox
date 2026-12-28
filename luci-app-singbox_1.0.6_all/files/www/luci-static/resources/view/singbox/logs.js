@@ -9,8 +9,7 @@ return view.extend({
 		return Promise.all([
 			sb.getFeatures(),
 			sb.getLogs(150),
-			sb.getConnections(),
-			sb.getLanDevices()
+			sb.getConnections()
 		]);
 	},
 
@@ -18,7 +17,6 @@ return view.extend({
 		const features = data[0] || {};
 		const initialLogs = (data[1] && data[1].logs) ? data[1].logs : (Array.isArray(data[1]) ? data[1] : []);
 		const initialConns = data[2] || {};
-		const initialDevices = data[3] || {};
 		let isLogEnabled = (features.log_enabled !== false && features.log_level !== 'off');
 
 		// 1. Live Active Connections Sub-tab
@@ -431,209 +429,21 @@ return view.extend({
 			});
 		});
 
-		const devTotalVal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-link);' }, '-');
-		const devOnlineVal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-ok);' }, '-');
-		const devRulesVal = E('span', { class: 'sb-stat-value', style: 'color: var(--sb-accent-info);' }, '-');
-		const devTableBody = E('tbody', {});
-		const devStatusText = E('div', { class: 'sb-muted', 'aria-live': 'polite', style: 'font-size: 12px; margin-top: 10px;' }, _('Loading connected LAN devices...'));
-
-		const devFilterInput = E('input', {
-			type: 'text',
-			class: 'cbi-input-text sb-large-input',
-			'aria-label': _('Filter devices'),
-			placeholder: _('🔍 Filter by hostname, IP, MAC, or route...'),
-			style: 'max-width: 300px; min-height: 38px; font-size: 13px; margin-top: 10px;',
-			input: function() { applyDevFilter(); }
-		});
-
-		function applyDevFilter() {
-			const q = devFilterInput.value.toLowerCase().trim();
-			devTableBody.querySelectorAll('tr').forEach(function(tr) {
-				const txt = (tr.dataset.search || tr.textContent || '').toLowerCase();
-				tr.style.display = (!q || txt.indexOf(q) >= 0) ? '' : 'none';
-			});
-		}
-
-		function buildPolicySelect(curPolicy, nodeTags) {
-			const sel = E('select', {
-				class: 'cbi-input-select sb-large-input',
-				style: 'min-width: 190px; min-height: 38px; font-size: 13px;'
-			}, [
-				E('option', { value: 'default' }, '🌐 ' + _('Default (Smart Route)')),
-				E('option', { value: 'proxy' }, '🚀 ' + _('Force All Proxy')),
-				E('option', { value: 'direct' }, '🇮🇷 ' + _('Direct (Bypass Proxy)')),
-				E('option', { value: 'block' }, '🚫 ' + _('Block Internet'))
-			]);
-			const tags = Array.isArray(nodeTags) ? nodeTags : [];
-			let hasCurNode = false;
-			if (tags.length > 0) {
-				const grp = E('optgroup', { label: _('Specific Proxy Node') }, []);
-				tags.forEach(function(t) {
-					const val = 'node:' + t;
-					if (val === curPolicy) hasCurNode = true;
-					grp.appendChild(E('option', { value: val }, '📡 ' + t));
-				});
-				sel.appendChild(grp);
-			}
-			if (curPolicy && curPolicy.indexOf('node:') === 0 && !hasCurNode) {
-				sel.appendChild(E('option', { value: curPolicy }, '📡 ' + curPolicy.slice(5) + ' (' + _('Missing') + ')'));
-			}
-			sel.value = curPolicy || 'default';
-			return sel;
-		}
-
-		function renderDevicesData(res) {
-			devTableBody.innerHTML = '';
-			const list = (res && Array.isArray(res.devices)) ? res.devices : [];
-			const nodeTags = (res && Array.isArray(res.node_tags)) ? res.node_tags : [];
-			let onlineCnt = 0;
-			let customCnt = 0;
-			list.forEach(function(d) {
-				if (d.online) onlineCnt++;
-				if (d.policy && d.policy !== 'default') customCnt++;
-			});
-			devTotalVal.textContent = String(list.length);
-			devOnlineVal.textContent = String(onlineCnt);
-			devRulesVal.textContent = String(customCnt);
-			if (subTabs) {
-				subTabs.setLabel('devices', '📱 ' + _('Devices') + (list.length > 0 ? (' (' + list.length + ')') : ''));
-			}
-
-			if (list.length === 0) {
-				devStatusText.textContent = _('No LAN devices found in DHCP leases or neighbor table.');
-				return;
-			}
-			devStatusText.textContent = _('Detected ') + list.length + _(' device(s). Custom rules automatically follow DHCP IP changes via MAC.');
-
-			list.forEach(function(d) {
-				const polSelect = buildPolicySelect(d.policy || 'default', nodeTags);
-				const applyBtn = E('button', {
-					type: 'button',
-					class: 'sb-touch-btn sb-touch-btn-primary',
-					style: 'min-height: 36px; padding: 4px 12px; font-size: 13px;',
-					click: function() {
-						const nextPol = polSelect.value;
-						applyBtn.disabled = true;
-						applyBtn.textContent = _('Applying...');
-						sb.saveDevicePolicy(d.mac || '', d.ip || '', d.name || '', nextPol).then(function(r) {
-							applyBtn.disabled = false;
-							applyBtn.textContent = _('Apply');
-							if (r && r.success) {
-								ui.addNotification(null, E('p', {}, '✓ ' + (d.name || d.ip || d.mac) + ': ' + nextPol), 'info');
-								loadDevices();
-							} else {
-								ui.addNotification(null, E('p', {}, (r && r.error) ? r.error : _('Failed to apply device rule.')));
-							}
-						}).catch(function(err) {
-							applyBtn.disabled = false;
-							applyBtn.textContent = _('Apply');
-							ui.addNotification(null, E('p', {}, err.message || err));
-						});
-					}
-				}, _('Apply'));
-
-				const onlineBadge = E('span', {
-					style: 'display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 9999px; margin-inline-start: 6px; ' +
-						(d.online ? 'background: rgba(16, 185, 129, 0.15); color: #10b981;' : 'background: rgba(107, 114, 128, 0.18); color: #9ca3af;')
-				}, d.online ? _('Online') : _('Offline'));
-
-				const ipText = (Array.isArray(d.ips) && d.ips.length > 0) ? d.ips.join(', ') : (d.ip || '-');
-				const trafficTotal = (d.download || 0) + (d.upload || 0);
-
-				devTableBody.appendChild(E('tr', {
-					'data-search': [d.name || '', ipText, d.mac || '', d.policy || ''].join(' ')
-				}, [
-					E('td', {}, [
-						E('div', { style: 'font-weight: 600;' }, [
-							document.createTextNode(d.name || _('Unnamed Device')),
-							onlineBadge
-						]),
-						E('div', { class: 'sb-muted', style: 'font-size: 11px; font-family: monospace; direction: ltr;' }, (d.mac || 'no-mac') + (d.iface ? (' · ' + d.iface) : ''))
-					]),
-					E('td', { style: 'font-family: monospace; font-size: 12px; direction: ltr; word-break: break-all;' }, ipText),
-					E('td', { style: 'white-space: nowrap; font-family: monospace; direction: ltr; font-size: 12px;' }, [
-						E('div', {}, String(d.connections || 0) + ' ' + _('flows')),
-						E('div', { class: 'sb-muted', style: 'font-size: 11px;' }, trafficTotal > 0 ? ('↓' + sb.formatBytes(d.download || 0) + ' ↑' + sb.formatBytes(d.upload || 0)) : '-')
-					]),
-					E('td', {}, polSelect),
-					E('td', { style: 'text-align: end;' }, [applyBtn])
-				]));
-			});
-			applyDevFilter();
-		}
-
-		function loadDevices() {
-			devRefreshBtn.disabled = true;
-			return sb.getLanDevices().then(function(res) {
-				devRefreshBtn.disabled = false;
-				renderDevicesData(res);
-			}).catch(function(err) {
-				devRefreshBtn.disabled = false;
-				devStatusText.textContent = (err && err.message) ? err.message : _('Failed to query LAN devices.');
-			});
-		}
-
-		const devRefreshBtn = E('button', {
-			type: 'button',
-			class: 'sb-touch-btn sb-touch-btn-primary',
-			style: 'min-height: 38px; font-size: 13px;',
-			click: function() { loadDevices(); }
-		}, '🔄 ' + _('Refresh Devices'));
-
-		const devicesCard = E('div', { class: 'cbi-section sb-hero-card' }, [
-			E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
-				E('div', {}, [
-					E('h3', { style: 'margin: 0 0 4px 0;' }, '📱 ' + _('Connected LAN Devices & Per-Device Routing')),
-					E('p', { class: 'cbi-section-descr', style: 'margin: 0;' }, _('Inspect connected devices and choose whether each device uses Smart Route, Force Proxy, Direct WAN, Block, or a dedicated Proxy Node.'))
-				]),
-				devRefreshBtn
-			]),
-			E('div', { class: 'sb-stats-grid', style: 'margin-top: 12px;' }, [
-				E('div', { class: 'sb-stat-pill' }, [
-					E('span', { class: 'sb-stat-label' }, _('Total Devices')),
-					devTotalVal
-				]),
-				E('div', { class: 'sb-stat-pill' }, [
-					E('span', { class: 'sb-stat-label' }, _('Online')),
-					devOnlineVal
-				]),
-				E('div', { class: 'sb-stat-pill' }, [
-					E('span', { class: 'sb-stat-label' }, _('Custom Rules')),
-					devRulesVal
-				])
-			]),
-			E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;' }, [
-				devFilterInput,
-				devStatusText
-			]),
-			E('div', { class: 'sb-table-wrap', style: 'max-height: 460px;' }, [
-				E('table', { class: 'sb-table' }, [
-					E('thead', {}, [
-						E('tr', {}, [
-							E('th', {}, _('Device / MAC')),
-							E('th', {}, _('IP Address')),
-							E('th', {}, _('Activity')),
-							E('th', {}, _('Route Policy')),
-							E('th', { style: 'text-align: end;' }, _('Action'))
-						])
-					]),
-					devTableBody
-				])
-			])
-		]);
-
 		subTabs = sb.createSubTabs([
 			{
 				id: 'connections',
 				label: '📡 ' + _('Connections') + ((initialConns && initialConns.total > 0) ? (' (' + initialConns.total + ')') : ''),
-				content: [connectionsCard],
+				content: [
+					E('div', { style: 'margin-bottom: 12px; display: flex; justify-content: flex-end;' }, [
+						E('a', {
+							href: L.url('admin/services/singbox/acl'),
+							class: 'sb-touch-btn sb-touch-btn-secondary',
+							style: 'min-height: 36px; font-size: 13px; text-decoration: none;'
+						}, '🛡️ ' + _('Open Access Control (Per-Device Routing)'))
+					]),
+					connectionsCard
+				],
 				onActivate: function() { loadConnections(); }
-			},
-			{
-				id: 'devices',
-				label: '📱 ' + _('Devices') + ((initialDevices && Array.isArray(initialDevices.devices) && initialDevices.devices.length > 0) ? (' (' + initialDevices.devices.length + ')') : ''),
-				content: [devicesCard],
-				onActivate: function() { loadDevices(); }
 			},
 			{
 				id: 'logs',
@@ -654,7 +464,6 @@ return view.extend({
 		], 'connections');
 
 		renderConnectionsData(initialConns);
-		renderDevicesData(initialDevices);
 
 		let lastLogPollErr = false;
 		poll.add(function() {

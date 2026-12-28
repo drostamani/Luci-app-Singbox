@@ -440,6 +440,17 @@ export function generate_config(opts) {
 		});
 	}
 
+	if (type(options.device_rules) === 'array' && length(options.device_rules) > 0) {
+		dns_rules = parser.inject_device_dns_rules(dns_rules, options.device_rules, {
+			direct_tag: 'direct-dns',
+			remote_tag: 'remote-dns',
+			fakeip_tag: !disable_fakeip ? 'fakeip' : '',
+			has_ipv6: (options.has_ipv6 === true),
+			ipv6_proxy: ipv6_proxy,
+			allow_proxy_v6: allow_proxy_v6
+		});
+	}
+
 	let is_ip_literal = function(h) {
 		return !!match(h, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) || index(h, ':') >= 0;
 	};

@@ -36,9 +36,17 @@
       "path": "singbox/profiles"
     }
   },
+  "admin/services/singbox/acl": {
+    "title": "Access Control",
+    "order": 4,
+    "action": {
+      "type": "view",
+      "path": "singbox/acl"
+    }
+  },
   "admin/services/singbox/tools": {
     "title": "Tools",
-    "order": 4,
+    "order": 5,
     "action": {
       "type": "view",
       "path": "singbox/tools"
@@ -46,7 +54,7 @@
   },
   "admin/services/singbox/update": {
     "title": "System",
-    "order": 5,
+    "order": 6,
     "action": {
       "type": "view",
       "path": "singbox/update"
@@ -54,7 +62,7 @@
   },
   "admin/services/singbox/logs": {
     "title": "Activity",
-    "order": 6,
+    "order": 7,
     "action": {
       "type": "view",
       "path": "singbox/logs"

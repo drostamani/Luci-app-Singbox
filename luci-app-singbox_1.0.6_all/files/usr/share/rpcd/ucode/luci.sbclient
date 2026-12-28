@@ -200,13 +200,13 @@ return {
 			}
 		},
 		save_device_policy: {
-			args: { mac: 'string', ip: 'string', name: 'string', policy: 'string' },
+			args: { mac: 'string', ip: 'string', name: 'string', policy: 'string', mode: 'string', node: 'string', port_mode: 'string', ports: 'string', sec: 'string' },
 			call: function(req) {
 				return rpc.handle_rpc('save_device_policy', req.args);
 			}
 		},
 		delete_device_policy: {
-			args: { mac: 'string', ip: 'string' },
+			args: { mac: 'string', ip: 'string', sec: 'string' },
 			call: function(req) {
 				return rpc.handle_rpc('delete_device_policy', req.args);
 			}
